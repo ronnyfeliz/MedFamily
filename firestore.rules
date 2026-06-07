@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ==================== FUNCIONES AUXILIARES ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isMember(familyId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid));
+    }
+
+    function isAdmin(familyId) {
+      return isMember(familyId) && 
+        get(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isCuidador(familyId) {
+      return isMember(familyId) &&
+        get(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid)).data.role in ['admin', 'cuidador'];
+    }
+
+    function isPersonal(familyId) {
+      return familyId == "" || familyId == null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // ==================== FAMILIAS ====================
+    match /families/{familyId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update: if isAdmin(familyId);
+      allow delete: if isAdmin(familyId);
+    }
+
+    match /families/{familyId}/members/{memberId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin(familyId) || (request.auth.uid == memberId && !exists(/databases/$(database)/documents/families/$(familyId)/members/$(memberId)));
+      allow delete: if request.auth.uid == memberId || isAdmin(familyId);
+    }
+
+    // ==================== USUARIOS ====================
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    // ==================== TREATMENTS ====================
+    match /treatments/{treatmentId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      
+      allow create: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      
+      allow update, delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId) ||
+        isOwner(resource.data.userId)
+      );
+    }
+
+    // ==================== MEDICATION LOG ====================
+    match /medication_log/{logId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      
+      allow create, update: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      allow delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isAdmin(resource.data.familyId)
+      );
+    }
+
+    // ==================== MEDICATIONS ====================
+    match /medications/{medicationId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      allow create: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      allow update, delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isCuidador(resource.data.familyId)
+      );
+    }
+
+    // ==================== MEDICATION SCHEDULE ====================
+    match /medication_schedule/{scheduleId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      allow create: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      allow update, delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isCuidador(resource.data.familyId)
+      );
+    }
+
+    // ==================== PATIENTS ====================
+    match /patients/{patientId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      allow create: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      allow update, delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isCuidador(resource.data.familyId)
+      );
+    }
+
+    // ==================== TREATMENT MEDICATIONS ====================
+    match /treatment_medications/{treatmentMedicationId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      allow create, update: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      allow delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isCuidador(resource.data.familyId)
+      );
+    }
+
+    // ==================== STOCK MOVEMENTS ====================
+    match /stock_movements/{stockMovementId} {
+      allow read: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isMember(resource.data.familyId)
+      );
+      allow create, update: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        isCuidador(request.resource.data.familyId)
+      );
+      allow delete: if isSignedIn() && (
+        isPersonal(resource.data.familyId) ||
+        isAdmin(resource.data.familyId)
+      );
+    }
+
+    // ==================== NOTIFICATIONS ====================
+    match /notifications/{notificationId} {
+      // Personal: only owner can read; Family: any member
+      allow read: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
+      );
+      // Personal: any auth user; Family: cuidador+
+      allow create: if isSignedIn() && (
+        isPersonal(request.resource.data.familyId) ||
+        (!isPersonal(request.resource.data.familyId) && isCuidador(request.resource.data.familyId))
+      );
+      // Mark as read: any family member; owner for personal
+      allow update: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
+      );
+      // Delete: any family member; owner for personal
+      allow delete: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
+      );
+    }
+
+    // ==================== INVITATIONS ====================
+    match /invitations/{code} {
+      allow read, create, update: if isSignedIn();
+    }
+
+    // Catch-all: deny writes to unspecified collections
+    match /{collection}/{docId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+  }
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="blue_600">#FF2F6FEA</color>
+    <color name="blue_800">#FF1F56C9</color>
+    <color name="dark_bg">#FF121212</color>
+    <color name="dark_surface">#FF222222</color>
+    <color name="light_bg">#FFF8F8F8</color>
+    <color name="neutral_gray">#FFD9D9D9</color>
+    <color name="ic_launcher_background">#FFFFFFFF</color>
+    <color name="seed">#FF2F6FEA</color>
+    <color name="sky_blue">#FF1E88E5</color>
+    <color name="dark_wave">#FF3A3A3A</color>
+    <color name="mid_gray">#FF7A7A7A</color>
+    <color name="light_gray">#FFCFCFCF</color>
+    <color name="white_wave">#FFF5F5F5</color>
+</resources>
