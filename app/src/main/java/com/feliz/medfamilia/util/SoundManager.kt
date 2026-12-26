@@ -10,33 +10,43 @@ object SoundManager {
     private const val TAG = "SoundManager"
 
     fun playClick(context: Context) {
-        if (!SettingsManager.areClicksEnabled()) return
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.INTERACTION)) return
         playRaw(context, R.raw.click_sound)
     }
 
     fun playStockAgotado(context: Context) {
-        if (!SettingsManager.areSoundsEnabled()) return
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.NOTIFICATIONS)) return
         playRaw(context, R.raw.agotado_stock)
     }
 
     fun playStockRepuesto(context: Context) {
-        if (!SettingsManager.areSoundsEnabled()) return
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.CONFIRMATION)) return
         playRaw(context, R.raw.repuesto_stock)
     }
 
     fun playUndo(context: Context) {
-        if (!SettingsManager.areSoundsEnabled()) return
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.INTERACTION)) return
         playRaw(context, R.raw.sound_undo)
     }
 
     fun playTaken(context: Context) {
-        if (!SettingsManager.areSoundsEnabled()) return
-        playRaw(context, R.raw.notification_med)
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.CONFIRMATION)) return
+        playRaw(context, R.raw.sound_tomado)
     }
 
     fun playNotTaken(context: Context) {
-        if (!SettingsManager.areSoundsEnabled()) return
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.REMINDERS)) return
+        playRaw(context, R.raw.sound_no_tomado)
+    }
+
+    fun playAlarm(context: Context) {
+        if (!SettingsManager.canPlaySound(SettingsManager.SoundCategory.ALARMS)) return
         playRaw(context, R.raw.notification_med)
+    }
+
+    fun playChatMessage(context: Context) {
+        if (!ChatMessageNotifier.isRingerAndDndAllowingSound(context)) return
+        playRaw(context, R.raw.chat_message_notification)
     }
 
     private fun playRaw(context: Context, rawRes: Int) {

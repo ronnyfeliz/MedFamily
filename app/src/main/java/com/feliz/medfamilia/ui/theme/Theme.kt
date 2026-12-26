@@ -1,18 +1,41 @@
 package com.feliz.medfamilia.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.core.view.WindowCompat
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+
+val LocalAppDarkTheme = staticCompositionLocalOf { false }
+val LocalMedSemanticColors = staticCompositionLocalOf { LightMedSemanticColors }
+
+object MedTheme {
+    val colors: MedSemanticColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMedSemanticColors.current
+
+    val isDark: Boolean
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalAppDarkTheme.current
+}
 
 private val LightColorScheme = lightColorScheme(
     primary = md_theme_light_primary,
@@ -37,10 +60,20 @@ private val LightColorScheme = lightColorScheme(
     onSurface = md_theme_light_onSurface,
     surfaceVariant = md_theme_light_surfaceVariant,
     onSurfaceVariant = md_theme_light_onSurfaceVariant,
+    surfaceContainerLowest = androidx.compose.ui.graphics.Color.White,
+    surfaceContainerLow = MedLightSurfaceLow,
+    surfaceContainer = MedLightSurfaceContainer,
+    surfaceContainerHigh = MedLightSurfaceHigh,
+    surfaceContainerHighest = MedLightSurfaceHighest,
+    surfaceBright = md_theme_light_surfaceBright,
+    surfaceDim = md_theme_light_surfaceDim,
+    surfaceTint = md_theme_light_surfaceTint,
+    scrim = md_theme_light_scrim,
     outline = md_theme_light_outline,
     outlineVariant = md_theme_light_outlineVariant,
     inverseSurface = md_theme_light_inverseSurface,
-    inverseOnSurface = md_theme_light_inverseOnSurface
+    inverseOnSurface = md_theme_light_inverseOnSurface,
+    inversePrimary = md_theme_light_inversePrimary
 )
 
 private val DarkColorScheme = darkColorScheme(
@@ -66,11 +99,27 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = md_theme_dark_onSurface,
     surfaceVariant = md_theme_dark_surfaceVariant,
     onSurfaceVariant = md_theme_dark_onSurfaceVariant,
+    surfaceContainerLowest = MedNightSurfaceLowest,
+    surfaceContainerLow = MedNightSurfaceLow,
+    surfaceContainer = MedNightSurfaceContainer,
+    surfaceContainerHigh = MedNightSurfaceHigh,
+    surfaceContainerHighest = MedNightSurfaceHighest,
+    surfaceBright = md_theme_dark_surfaceBright,
+    surfaceDim = md_theme_dark_surfaceDim,
+    surfaceTint = md_theme_dark_surfaceTint,
+    scrim = md_theme_dark_scrim,
     outline = md_theme_dark_outline,
     outlineVariant = md_theme_dark_outlineVariant,
     inverseSurface = md_theme_dark_inverseSurface,
-    inverseOnSurface = md_theme_dark_inverseOnSurface
+    inverseOnSurface = md_theme_dark_inverseOnSurface,
+    inversePrimary = md_theme_dark_inversePrimary
 )
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
@@ -86,20 +135,36 @@ fun MedFamilyTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val semanticColors = if (darkTheme) DarkMedSemanticColors else LightMedSemanticColors
 
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
-            window.statusBarColor = colorScheme.background.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+            val activity = view.context.findActivity() ?: return@SideEffect
+            val window = activity.window
+            window.setBackgroundDrawable(ColorDrawable(colorScheme.background.toArgb()))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = AppShapes,
-        content = content
-    )
+    CompositionLocalProvider(
+        LocalAppDarkTheme provides darkTheme,
+        LocalMedSemanticColors provides semanticColors
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            shapes = AppShapes
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides colorScheme.onBackground,
+                content = content
+            )
+        }
+    }
 }

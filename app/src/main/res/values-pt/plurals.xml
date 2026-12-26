@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="home_future_doses_today">
+        <item quantity="one">Você tem %1$d dose programada para mais tarde hoje; nenhuma vencida ainda.</item>
+        <item quantity="other">Você tem %1$d doses programadas para mais tarde hoje; nenhuma vencida ainda.</item>
+    </plurals>
+    <plurals name="feedback_stars_desc">
+        <item quantity="one">%1$d estrela</item>
+        <item quantity="other">%1$d estrelas</item>
+    </plurals>
+    <plurals name="tr_home_scheduled_meds">
+        <item quantity="one">%1$d medicamento programado</item>
+        <item quantity="other">%1$d medicamentos programados</item>
+    </plurals>
+    <plurals name="tr_list_med_count">
+        <item quantity="one">%1$d medicamento</item>
+        <item quantity="other">%1$d medicamentos</item>
+    </plurals>
+    <plurals name="trash_empty_msg">
+        <item quantity="one">Você deseja excluir permanentemente %1$d item elegível?</item>
+        <item quantity="other">Você deseja excluir permanentemente %1$d itens elegíveis?</item>
+    </plurals>
+    <plurals name="trash_empty_consequences">
+        <item quantity="one">%1$d nota ou grupo em que você tem permissão de exclusão definitiva será excluído permanentemente. Os tratamentos e terapias arquivados mantêm seu histórico clínico protegido.</item>
+        <item quantity="other">%1$d notas e grupos em que você tem permissão de exclusão definitiva serão excluídos permanentemente. Os tratamentos e terapias arquivados mantêm seu histórico clínico protegido.</item>
+    </plurals>
+    <plurals name="trash_empty_confirm">
+        <item quantity="one">Esvaziar %1$d item</item>
+        <item quantity="other">Esvaziar %1$d itens</item>
+    </plurals>
+    <plurals name="trash_days_remaining">
+        <item quantity="one">%1$d dia restante</item>
+        <item quantity="other">%1$d dias restantes</item>
+    </plurals>
+    <plurals name="pat_active_count">
+        <item quantity="one">%1$d ativo</item>
+        <item quantity="other">%1$d ativos</item>
+    </plurals>
+    <plurals name="pat_age_suffix">
+        <item quantity="one"> • %1$d ano</item>
+        <item quantity="other"> • %1$d anos</item>
+    </plurals>
+    <plurals name="notes_delete_group_consequences">
+        <item quantity="one">O grupo será enviado para a Lixeira e sua %1$d nota NÃO será excluída: ela irá para \"Sem grupo\".</item>
+        <item quantity="other">O grupo será enviado para a Lixeira e suas %1$d notas NÃO serão excluídas: elas irão para \"Sem grupo\".</item>
+    </plurals>
+    <plurals name="notes_count_label">
+        <item quantity="one">%1$d nota</item>
+        <item quantity="other">%1$d notas</item>
+    </plurals>
+    <plurals name="mhist_active_fem_n">
+        <item quantity="one">%1$d ativa</item>
+        <item quantity="other">%1$d ativas</item>
+    </plurals>
+    <plurals name="mhist_finished_fem_n">
+        <item quantity="one">%1$d finalizada</item>
+        <item quantity="other">%1$d finalizadas</item>
+    </plurals>
+    <plurals name="mhist_paused_fem_n">
+        <item quantity="one">%1$d pausada</item>
+        <item quantity="other">%1$d pausadas</item>
+    </plurals>
+    <plurals name="mhist_cancelled_fem_n">
+        <item quantity="one">%1$d cancelada</item>
+        <item quantity="other">%1$d canceladas</item>
+    </plurals>
+    <plurals name="mhist_conflicts_banner">
+        <item quantity="one">%1$d conflito de horário detectado. Toque para abrir a Agenda Geral.</item>
+        <item quantity="other">%1$d conflitos de horário detectados. Toque para abrir a Agenda Geral.</item>
+    </plurals>
+    <plurals name="th_cal_consolidated_sessions_n">
+        <item quantity="one">%1$d sessão consolidada</item>
+        <item quantity="other">%1$d sessões consolidadas</item>
+    </plurals>
+    <plurals name="th_cal_therapies_n">
+        <item quantity="one">%1$d terapia</item>
+        <item quantity="other">%1$d terapias</item>
+    </plurals>
+    <plurals name="shist_results_btn">
+        <item quantity="one">Ver %1$d resultado</item>
+        <item quantity="other">Ver %1$d resultados</item>
+    </plurals>
+    <plurals name="shist_export_count">
+        <item quantity="one">%1$d compra para exportar</item>
+        <item quantity="other">%1$d compras para exportar</item>
+    </plurals>
+    <plurals name="add_tr_unlink_profs_title">
+        <item quantity="one">Desvincular %1$d profissional?</item>
+        <item quantity="other">Desvincular %1$d profissionais?</item>
+    </plurals>
+    <plurals name="add_tr_age_years">
+        <item quantity="one">%1$d ano</item>
+        <item quantity="other">%1$d anos</item>
+    </plurals>
+    <plurals name="add_tr_days_chip">
+        <item quantity="one">%1$d dia</item>
+        <item quantity="other">%1$d dias</item>
+    </plurals>
+    <plurals name="chat_batch_del_me_title">
+        <item quantity="one">Excluir %1$d mensagem para mim</item>
+        <item quantity="other">Excluir %1$d mensagens para mim</item>
+    </plurals>
+    <plurals name="chat_batch_del_all_title">
+        <item quantity="one">Excluir %1$d mensagem para todos</item>
+        <item quantity="other">Excluir %1$d mensagens para todos</item>
+    </plurals>
+    <plurals name="chat_selected_msg_desc">
+        <item quantity="one">%1$d mensagem selecionada</item>
+        <item quantity="other">%1$d mensagens selecionadas</item>
+    </plurals>
+    <plurals name="chat_batch_clear_title">
+        <item quantity="one">Limpar %1$d chat</item>
+        <item quantity="other">Limpar %1$d chats</item>
+    </plurals>
+    <plurals name="chat_dir_families_subtitle">
+        <item quantity="one">%1$d família com chat independente</item>
+        <item quantity="other">%1$d famílias com chats independentes</item>
+    </plurals>
+    <plurals name="chat_archived_unread_count">
+        <item quantity="one">%1$d mensagem não lida em arquivados</item>
+        <item quantity="other">%1$d mensagens não lidas em arquivados</item>
+    </plurals>
+    <plurals name="chat_members_count">
+        <item quantity="one">%1$d membro</item>
+        <item quantity="other">%1$d membros</item>
+    </plurals>
+    <plurals name="smov_export_filtered_count">
+        <item quantity="one">Exporta %1$d filtrado</item>
+        <item quantity="other">Exporta %1$d filtrados</item>
+    </plurals>
+    <plurals name="tprog_prn_total">
+        <item quantity="one">%1$d dose conforme necessidade registrada</item>
+        <item quantity="other">%1$d doses conforme necessidade registradas</item>
+    </plurals>
+    <plurals name="tprog_prn_today_body">
+        <item quantity="one">%1$d dose registrada hoje conforme necessidade</item>
+        <item quantity="other">%1$d doses registradas hoje conforme necessidade</item>
+    </plurals>
+    <plurals name="tprog_pending_count">
+        <item quantity="one">%1$d pendente</item>
+        <item quantity="other">%1$d pendentes</item>
+    </plurals>
+    <plurals name="tprog_omitted_count">
+        <item quantity="one">%1$d omitida</item>
+        <item quantity="other">%1$d omitidas</item>
+    </plurals>
+    <plurals name="fg_max_members_chip">
+        <item quantity="one">%1$d membro</item>
+        <item quantity="other">%1$d membros</item>
+    </plurals>
+    <plurals name="tprof_hide_history">
+        <item quantity="one">Ocultar histórico anterior (%1$d)</item>
+        <item quantity="other">Ocultar histórico anterior (%1$d)</item>
+    </plurals>
+    <plurals name="tprof_show_history">
+        <item quantity="one">Ver profissional anterior (%1$d)</item>
+        <item quantity="other">Ver profissionais anteriores (%1$d)</item>
+    </plurals>
+    <plurals name="nexp_zip_exported_title">
+        <item quantity="one">ZIP exportado (%1$d nota)</item>
+        <item quantity="other">ZIP exportado (%1$d notas)</item>
+    </plurals>
+    <plurals name="medexp_pages_count">
+        <item quantity="one">%1$d página</item>
+        <item quantity="other">%1$d páginas</item>
+    </plurals>
+    <plurals name="medexp_saved_files_msg">
+        <item quantity="one">%1$d arquivo salvo em Downloads/MedFamily</item>
+        <item quantity="other">%1$d arquivos salvos em Downloads/MedFamily</item>
+    </plurals>
+    <plurals name="medform_current_schedules_label">
+        <item quantity="one">Horário atual</item>
+        <item quantity="other">Horários atuais</item>
+    </plurals>
+    <plurals name="medform_new_schedules_label">
+        <item quantity="one">Novo horário</item>
+        <item quantity="other">Novos horários</item>
+    </plurals>
+    <plurals name="note_links_count">
+        <item quantity="one">%1$d link</item>
+        <item quantity="other">%1$d links</item>
+    </plurals>
+    <plurals name="note_folder_count">
+        <item quantity="one">%1$d nota</item>
+        <item quantity="other">%1$d notas</item>
+    </plurals>
+    <plurals name="chat_gallery_subtitle">
+        <item quantity="one">%1$s · %2$d item</item>
+        <item quantity="other">%1$s · %2$d itens</item>
+    </plurals>
+    <plurals name="chat_fwd_selected_count">
+        <item quantity="one">%1$d mensagem selecionada</item>
+        <item quantity="other">%1$d mensagens selecionadas</item>
+    </plurals>
+    <plurals name="chat_fwd_members_count">
+        <item quantity="one">%1$d membro</item>
+        <item quantity="other">%1$d membros</item>
+    </plurals>
+    <plurals name="chat_bub_poll_voters">
+        <item quantity="one">%1$d participante</item>
+        <item quantity="other">%1$d participantes</item>
+    </plurals>
+    <plurals name="chat_ph_options_count">
+        <item quantity="one">%1$d opção</item>
+        <item quantity="other">%1$d opções</item>
+    </plurals>
+    <plurals name="vm_trash_auto_purged">
+        <item quantity="one">%1$d item expirado foi excluído automaticamente após 30 dias.</item>
+        <item quantity="other">%1$d itens expirados foram excluídos automaticamente após 30 dias.</item>
+    </plurals>
+    <plurals name="vm_trash_emptied">
+        <item quantity="one">%1$d item foi excluído permanentemente da Lixeira.</item>
+        <item quantity="other">%1$d itens foram excluídos permanentemente da Lixeira.</item>
+    </plurals>
+    <plurals name="vm_note_added_to_group">
+        <item quantity="one">%1$d nota adicionada ao grupo</item>
+        <item quantity="other">%1$d notas adicionadas ao grupo</item>
+    </plurals>
+    <plurals name="vm_chat_export_ready">
+        <item quantity="one">Exportação pronta (%1$d mensagem).</item>
+        <item quantity="other">Exportação pronta (%1$d mensagens).</item>
+    </plurals>
+    <plurals name="pres_online_count">
+        <item quantity="one">%1$d online</item>
+        <item quantity="other">%1$d online</item>
+    </plurals>
+    <plurals name="pres_member_count">
+        <item quantity="one">%1$d membro</item>
+        <item quantity="other">%1$d membros</item>
+    </plurals>
+    <plurals name="chat_pol_pin_rem_days">
+        <item quantity="one">Falta %1$d dia</item>
+        <item quantity="other">Faltam %1$d dias</item>
+    </plurals>
+    <plurals name="chat_pol_pin_rem_hours">
+        <item quantity="one">Falta %1$d hora</item>
+        <item quantity="other">Faltam %1$d horas</item>
+    </plurals>
+    <plurals name="chat_pol_dur_days">
+        <item quantity="one">%1$d dia</item>
+        <item quantity="other">%1$d dias</item>
+    </plurals>
+    <plurals name="chat_pol_dur_hours">
+        <item quantity="one">%1$d hora</item>
+        <item quantity="other">%1$d horas</item>
+    </plurals>
+    <plurals name="notif_chat_lockscreen_body">
+        <item quantity="one">%1$d nova mensagem da família</item>
+        <item quantity="other">%1$d novas mensagens da família</item>
+    </plurals>
+</resources>

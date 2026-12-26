@@ -4,19 +4,25 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.feliz.medfamilia.data.model.EffectiveFamilyPermissionContext
 import com.feliz.medfamilia.data.model.Medication
 import com.feliz.medfamilia.data.model.MedicationLog
+import com.feliz.medfamilia.data.model.MedicationSchedule
 import com.feliz.medfamilia.data.model.User
 import com.feliz.medfamilia.data.repository.FirebaseRepository
+import com.feliz.medfamilia.R
+import com.feliz.medfamilia.util.AppLocaleManager
 import com.feliz.medfamilia.util.DateTimeUtils
 import com.feliz.medfamilia.util.NetworkUtils
 import com.feliz.medfamilia.util.NotificationHelper
 import com.feliz.medfamilia.util.NotificationHistory
 import com.feliz.medfamilia.util.SettingsManager
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,10 +40,14 @@ data class HomeUiState(
     val medicationStock: Map<String, Boolean> = emptyMap(),
     val medicationTipos: Map<String, String> = emptyMap(),
     val medicationCantidades: Map<String, Double> = emptyMap(),
+    val medicationSchedules: Map<String, List<MedicationSchedule>> = emptyMap(),
     val userNames: Map<String, String> = emptyMap(),
     val hasFamily: Boolean = false,
     val personalLogs: List<MedicationLog> = emptyList(),
     val familyLogs: List<MedicationLog> = emptyList(),
+    val familyPermissionsMap: Map<String, EffectiveFamilyPermissionContext> = emptyMap(),
+    val completedTreatmentEvent: com.feliz.medfamilia.data.model.Treatment? = null,
+    val offlineDoseActions: List<com.feliz.medfamilia.util.PendingDoseAction> = emptyList(),
     val error: String? = null
 )
 
@@ -55,7 +65,9 @@ private data class LoadResult(
     val cantidades: Map<String, Double>,
     val doses: Map<String, String>,
     val doseAmounts: Map<String, Double>,
-    val userNames: Map<String, String>
+    val schedules: Map<String, List<MedicationSchedule>>,
+    val userNames: Map<String, String>,
+    val familyPermissionsMap: Map<String, EffectiveFamilyPermissionContext>
 )
 
 class HomeViewModel(private val context: Context) : ViewModel() {
@@ -68,23 +80,195 @@ class HomeViewModel(private val context: Context) : ViewModel() {
     private var currentPatientId: String = ""
     private var currentFamilyId: String = ""
     private var loadDataJob: Job? = null
-    private val stockChangeTracker = mutableMapOf<String, Double>()
+    private var realtimeRegistration: ListenerRegistration? = null
+    private var realtimeDebounceJob: Job? = null
+    private var lastRealtimeSignature: String = ""
     private var processingLogId: String? = null
+    private var lastConnectedState: Boolean = true
+    private var syncingOfflineQueue = false
 
-    fun loadData(patientId: String) {
+    private fun lctx(): Context = AppLocaleManager.localizedContext(context)
+    private fun str(id: Int, vararg args: Any): String = lctx().getString(id, *args)
+
+    init {
+        viewModelScope.launch {
+            NetworkUtils.isConnected.collect { connected ->
+                val reconnected = connected && !lastConnectedState
+                lastConnectedState = connected
+                if (reconnected) {
+                    syncOfflineDoseQueue()
+                    if (currentPatientId.isNotBlank()) {
+                        loadData(currentPatientId, silent = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshOfflineQueueState(uid: String = repository.getCurrentUserId().orEmpty()) {
+        if (uid.isBlank()) return
+        val items = com.feliz.medfamilia.util.OfflineDoseQueueStore.listForUser(context, uid)
+        _uiState.value = _uiState.value.copy(offlineDoseActions = items)
+    }
+
+    fun dismissOfflineAction(actionId: String) {
+        val uid = repository.getCurrentUserId().orEmpty()
+        if (uid.isBlank()) return
+        val remaining = com.feliz.medfamilia.util.OfflineDoseQueueStore.dismiss(context, uid, actionId)
+        _uiState.value = _uiState.value.copy(offlineDoseActions = remaining)
+    }
+
+    fun retryOfflineAction(actionId: String) {
+        val uid = repository.getCurrentUserId().orEmpty()
+        if (uid.isBlank()) return
+        com.feliz.medfamilia.util.OfflineDoseQueueStore.markStatus(
+            context, uid, actionId, com.feliz.medfamilia.util.OfflineDoseStatus.PENDING, ""
+        )
+        refreshOfflineQueueState(uid)
+        viewModelScope.launch { syncOfflineDoseQueue() }
+    }
+
+    fun syncOfflineDoseQueue() {
+        if (syncingOfflineQueue) return
+        val uid = repository.getCurrentUserId().orEmpty()
+        if (uid.isBlank()) return
+        if (!NetworkUtils.checkConnection(context)) {
+            refreshOfflineQueueState(uid)
+            return
+        }
+        syncingOfflineQueue = true
+        viewModelScope.launch {
+            try {
+                val pending = com.feliz.medfamilia.util.OfflineDoseQueueStore.listForUser(context, uid)
+                    .filter { it.status == com.feliz.medfamilia.util.OfflineDoseStatus.PENDING && !it.isTreatmentMedication }
+                for (item in pending) {
+                    val isExpiredLocally = com.feliz.medfamilia.util.DoseAutoClosurePolicy.isPast24HoursFromScheduled(
+                        fecha = item.fecha,
+                        horaProgramada = item.horaProgramada,
+                        scheduledAtMillis = item.scheduledAtMillis
+                    )
+                    if (isExpiredLocally) {
+                        com.feliz.medfamilia.util.OfflineDoseQueueStore.markStatus(
+                            context, uid, item.actionId,
+                            com.feliz.medfamilia.util.OfflineDoseStatus.FAILED_EXPIRED,
+                            str(R.string.offline_err_expired_24h)
+                        )
+                        continue
+                    }
+                    try {
+                        when (item.actionType) {
+                            com.feliz.medfamilia.util.OfflineDoseActionType.MARK_TAKEN -> {
+                                repository.markAsTakenAtomic(
+                                    logId = item.logId,
+                                    horaReal = item.horaReal,
+                                    userId = uid,
+                                    fueraDeHorario = item.fueraDeHorario,
+                                    razonFueraHorario = item.razon.takeIf { it.isNotBlank() },
+                                    doseAmount = item.doseAmount,
+                                    isTreatmentMedication = false
+                                )
+                            }
+                            com.feliz.medfamilia.util.OfflineDoseActionType.MARK_NOT_TAKEN -> {
+                                repository.updateLogRazon(item.logId, item.razon)
+                            }
+                            com.feliz.medfamilia.util.OfflineDoseActionType.UNDO -> {
+                                repository.reverseMedicationLogAtomic(
+                                    logId = item.logId,
+                                    doseAmount = item.doseAmount,
+                                    isTreatmentMedication = false,
+                                    reason = item.razon
+                                )
+                            }
+                        }
+                        com.feliz.medfamilia.util.OfflineDoseQueueStore.removeSynced(context, uid, item.actionId)
+                    } catch (e: FirebaseRepository.DoseExpiredException) {
+                        com.feliz.medfamilia.util.OfflineDoseQueueStore.markStatus(
+                            context, uid, item.actionId,
+                            com.feliz.medfamilia.util.OfflineDoseStatus.FAILED_EXPIRED,
+                            str(R.string.offline_err_expired_24h)
+                        )
+                    } catch (e: FirebaseRepository.DoseAlreadyMarkedException) {
+                        com.feliz.medfamilia.util.OfflineDoseQueueStore.markStatus(
+                            context, uid, item.actionId,
+                            com.feliz.medfamilia.util.OfflineDoseStatus.CONFLICT,
+                            str(R.string.offline_err_conflict)
+                        )
+                    } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                        val isPerm = e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED
+                        com.feliz.medfamilia.util.OfflineDoseQueueStore.markStatus(
+                            context, uid, item.actionId,
+                            if (isPerm) com.feliz.medfamilia.util.OfflineDoseStatus.FAILED_EXPIRED else com.feliz.medfamilia.util.OfflineDoseStatus.FAILED,
+                            if (isPerm) str(R.string.offline_err_expired_24h) else (e.message ?: str(R.string.offline_status_failed))
+                        )
+                    } catch (e: Exception) {
+                        com.feliz.medfamilia.util.OfflineDoseQueueStore.markStatus(
+                            context, uid, item.actionId,
+                            com.feliz.medfamilia.util.OfflineDoseStatus.FAILED,
+                            e.message ?: str(R.string.offline_status_failed)
+                        )
+                    }
+                }
+                refreshOfflineQueueState(uid)
+            } finally {
+                syncingOfflineQueue = false
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        loadDataJob?.cancel()
+        realtimeDebounceJob?.cancel()
+        runCatching { realtimeRegistration?.remove() }
+        realtimeRegistration = null
+    }
+
+    private fun syncHomeRealtimeObserver(
+        permsMap: Map<String, EffectiveFamilyPermissionContext>,
+        medIds: List<String>
+    ) {
+        val uid = repository.getCurrentUserId().orEmpty()
+        if (uid.isBlank()) return
+        val permKeys = permsMap.keys.sorted().joinToString(",") { fid ->
+            val p = permsMap[fid]?.permissions
+            "$fid:${permsMap[fid]?.isPrimaryAdmin}:${p?.medView}:${p?.stockView}:${p?.medViewHistory}:${p?.treatView}"
+        }
+        val medSignature = medIds.filter { it.isNotBlank() }.distinct().sorted().joinToString(",")
+        val sig = "$uid|$permKeys|$medSignature"
+        if (sig == lastRealtimeSignature && realtimeRegistration != null) return
+        lastRealtimeSignature = sig
+        runCatching { realtimeRegistration?.remove() }
+        realtimeRegistration = repository.observeHomeMedicationChanges(
+            familyPermissions = permsMap,
+            medicationIds = medIds.distinct().sorted(),
+            onChanged = {
+                val targetPatient = currentPatientId
+                if (targetPatient.isNotBlank()) {
+                    realtimeDebounceJob?.cancel()
+                    realtimeDebounceJob = viewModelScope.launch {
+                        delay(300)
+                        loadData(targetPatient, silent = true)
+                    }
+                }
+            }
+        )
+    }
+
+    fun loadData(patientId: String, silent: Boolean = false) {
         currentPatientId = patientId
         val alreadyLoaded = _uiState.value.user != null && _uiState.value.medications.isNotEmpty()
         loadDataJob?.cancel()
         loadDataJob = viewModelScope.launch {
             val connected = NetworkUtils.checkConnection(context)
             if (!connected) {
+                refreshOfflineQueueState()
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     isConnected = false
                 )
                 return@launch
             }
-            if (!alreadyLoaded) {
+            if (!silent && !alreadyLoaded) {
                 _uiState.value = _uiState.value.copy(isLoading = true, isConnected = true)
             }
             try {
@@ -92,29 +276,58 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                 if (userId == null) {
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        error = "Usuario no autenticado"
+                        error = str(R.string.vm_err_unauthenticated)
                     )
                     return@launch
                 }
 
                 val data = withContext(Dispatchers.IO) {
                     val familyId = repository.getUserFamilyId()
-                    val hasFamily = familyId.isNotBlank()
+                    val families = runCatching { repository.getUserFamilies() }.getOrDefault(emptyList())
+                    val hasFamily = familyId.isNotBlank() || families.isNotEmpty()
                     val user = repository.getUser(userId)
                     val personalMeds = repository.getMedications(patientId, "")
-                    val familyMeds = if (hasFamily) repository.getMedications(patientId, familyId) else emptyList()
-                    val medications = personalMeds + familyMeds
-                    val logs = repository.getOrCreateDailyLogs(patientId, "")
+                    val familyIdsToLoad = (listOf(familyId) + families.map { it.familyId })
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    val familyMeds = familyIdsToLoad.flatMap { fid ->
+                        repository.getMedications(patientId, fid)
+                    }
+                    val medications = (personalMeds + familyMeds).distinctBy { it.medicationId }
+                    val personalDailyLogs = repository.getOrCreateDailyLogs(patientId, "")
+                    val familyDailyLogs = familyIdsToLoad.flatMap { fid ->
+                        repository.getOrCreateDailyLogs(patientId, fid)
+                    }
+                    val rawLogs = (personalDailyLogs + familyDailyLogs)
+                        .distinctBy { it.logId }
+                        .sortedBy { it.horaProgramada }
+                    val logs = repository.autoCloseOverdueLogs(rawLogs)
                     val personalLogs = logs.filter { it.familyId.isBlank() }
-                    val familyLogs = logs.filter { it.familyId.isNotBlank() && it.familyId == familyId }
+                    val familyLogs = logs.filter { it.familyId.isNotBlank() }
 
-                    val names = medications.associate { it.medicationId to it.nombre }
+                    val names = medications.associate { it.medicationId to it.nombre }.toMutableMap()
+                    // Resolver nombres de registros historicos aunque el medicamento ya este archivado.
+                    logs.forEach { log ->
+                        if (log.medicationName.isNotBlank() && log.medicationId !in names) {
+                            names[log.medicationId] = log.medicationName
+                        }
+                    }
+                    val missingMedIds = logs.map { it.medicationId }
+                        .filter { it.isNotBlank() && it !in names }.distinct()
+                    if (missingMedIds.isNotEmpty()) {
+                        repository.getMedicationsByIds(missingMedIds).forEach { (id, m) ->
+                            names[id] = m.nombre
+                        }
+                    }
                     val stock = medications.associate { it.medicationId to it.stockDisponible }
                     val tipos = medications.associate { it.medicationId to it.tipo }
                     val cantidades = medications.associate { it.medicationId to it.stockCantidad }
 
                     val medIds = medications.map { it.medicationId }
-                    val allSchedules = repository.getSchedulesForMedications(medIds)
+                    val allSchedules = repository.getSchedulesForMedications(
+                        medicationIds = medIds,
+                        familyIdByMedId = medications.associate { it.medicationId to it.familyId }
+                    )
 
                     val doses = medications.associate { med ->
                         val schedule = allSchedules[med.medicationId]?.firstOrNull()
@@ -133,9 +346,13 @@ class HomeViewModel(private val context: Context) : ViewModel() {
 
                     val userIds = logs.mapNotNull { it.userId }.filter { it.isNotEmpty() }.distinct()
                     val userNames = repository.getUserNames(userIds)
+                    val permsMap = repository.getAllMyFamilyPermissions().toMutableMap()
+                    if (familyId.isNotBlank() && familyId !in permsMap) {
+                        permsMap[familyId] = repository.getEffectiveFamilyPermissions(familyId, userId)
+                    }
 
                     LoadResult(familyId, hasFamily, user, medications, logs, personalLogs, familyLogs,
-                        names, stock, tipos, cantidades, doses, doseAmounts, userNames)
+                        names, stock, tipos, cantidades, doses, doseAmounts, allSchedules, userNames, permsMap)
                 }
 
                 _uiState.value = _uiState.value.copy(
@@ -150,13 +367,24 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                     medicationStock = data.stock,
                     medicationTipos = data.tipos,
                     medicationCantidades = data.cantidades,
+                    medicationSchedules = data.schedules,
                     userNames = data.userNames,
                     hasFamily = data.hasFamily,
                     personalLogs = data.personalLogs,
                     familyLogs = data.familyLogs,
+                    familyPermissionsMap = data.familyPermissionsMap,
+                    offlineDoseActions = com.feliz.medfamilia.util.OfflineDoseQueueStore.listForUser(context, userId),
                     error = null
                 )
+                syncOfflineDoseQueue()
                 currentFamilyId = data.familyId
+                syncHomeRealtimeObserver(
+                    permsMap = data.familyPermissionsMap,
+                    medIds = data.medications.map { it.medicationId }
+                )
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.syncDeviceReminders(context)
+                }
             } catch (e: CancellationException) {
                 _uiState.value = _uiState.value.copy(isLoading = false)
             } catch (e: Exception) {
@@ -169,97 +397,128 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         }
     }
 
-    fun markAsTaken(log: MedicationLog) {
+    fun markAsTaken(log: MedicationLog, customHoraReal: String? = null, offScheduleReason: String? = null) {
         if (processingLogId == log.logId) return
         processingLogId = log.logId
         Log.d("HomeViewModel", "markAsTaken: ${log.medicationId}")
         viewModelScope.launch {
-            val isFamily = log.familyId.isNotBlank()
-            val updatesStock = (_uiState.value.medicationDoseAmounts[log.medicationId] ?: 0.0) > 0 && (_uiState.value.medicationCantidades[log.medicationId] ?: 0.0) > 0
-            val requiresInternet = isFamily || updatesStock
-            if (requiresInternet && !NetworkUtils.checkConnection(context)) {
+            if (com.feliz.medfamilia.util.DoseAutoClosurePolicy.shouldLockActions(log)) {
+                processingLogId = null
+                _uiState.value = _uiState.value.copy(error = str(R.string.vm_dose_expired_24h))
+                return@launch
+            }
+            val userId = repository.getCurrentUserId() ?: run { processingLogId = null; return@launch }
+            val horaReal = customHoraReal?.takeIf { it.isNotBlank() }
+                ?.let { DateTimeUtils.normalizeHourMinute(it) ?: it.trim() }
+                ?: (DateTimeUtils.normalizeHourMinute(DateTimeUtils.getCurrentTimeString())
+                    ?: DateTimeUtils.getCurrentTimeString())
+            val fueraDeHorario = DateTimeUtils.isOutsideScheduleWindow(
+                fechaLog = log.fecha,
+                horaReal = horaReal,
+                horaProgramada = log.horaProgramada,
+                ventanaInicio = log.horaProgramada,
+                ventanaFin = log.ventanaFin
+            )
+            val cleanReason = if (fueraDeHorario) offScheduleReason?.trim()?.takeIf { it.isNotBlank() } else null
+            if (fueraDeHorario && cleanReason == null) {
                 processingLogId = null
                 _uiState.value = _uiState.value.copy(
-                    error = "Sin conexión. Se requiere internet para actualizar el stock o tratamientos grupales."
+                    error = str(R.string.vm_home_off_sched_reason_req)
+                )
+                return@launch
+            }
+            val dosis = _uiState.value.medicationDoseAmounts[log.medicationId] ?: 0.0
+            if (!NetworkUtils.checkConnection(context)) {
+                val queued = com.feliz.medfamilia.util.OfflineDoseQueueStore.enqueue(
+                    context,
+                    com.feliz.medfamilia.util.PendingDoseAction(
+                        actionId = java.util.UUID.randomUUID().toString(),
+                        ownerUid = userId,
+                        logId = log.logId,
+                        treatmentId = log.treatmentId,
+                        medicationId = log.medicationId,
+                        familyId = log.familyId,
+                        medicationName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId]),
+                        fecha = log.fecha,
+                        horaProgramada = log.horaProgramada,
+                        scheduledAtMillis = com.feliz.medfamilia.util.DoseAutoClosurePolicy.effectiveScheduledAtMillis(log) ?: 0L,
+                        actionType = com.feliz.medfamilia.util.OfflineDoseActionType.MARK_TAKEN,
+                        horaReal = horaReal,
+                        fueraDeHorario = fueraDeHorario,
+                        razon = cleanReason.orEmpty(),
+                        doseAmount = dosis,
+                        isTreatmentMedication = false
+                    )
+                )
+                processingLogId = null
+                _uiState.value = _uiState.value.copy(
+                    offlineDoseActions = queued,
+                    error = str(R.string.vm_dose_queued_offline)
                 )
                 return@launch
             }
             try {
-                val userId = repository.getCurrentUserId() ?: run { processingLogId = null; return@launch }
-
-                try {
-                    val currentLog = repository.getLogById(log.logId)
-                    if (currentLog?.horaReal != null && currentLog.horaReal.isNotEmpty()) {
-                        processingLogId = null
-                        val updatedLogs = _uiState.value.logs.map {
-                            if (it.logId == log.logId) currentLog else it
-                        }
-                        _uiState.value = _uiState.value.copy(
-                            logs = updatedLogs,
-                            error = "Este medicamento ya fue marcado por ${uiState.value.userNames[currentLog.userId] ?: "otro usuario"}"
-                        )
-                        return@launch
-                    }
-                } catch (e: Exception) {
-                    Log.e("HomeViewModel", "getLogById failed for ${log.logId}", e)
-                }
-
-                val horaReal = DateTimeUtils.getCurrentTimeString()
-                val fueraDeHorario = if (log.ventanaFin.isNotEmpty())
-                    DateTimeUtils.isAfterWindow(log.fecha, horaReal, log.ventanaFin, log.horaProgramada)
-                else
-                    DateTimeUtils.isAfterWindow(log.fecha, horaReal, log.horaProgramada, log.horaProgramada)
-
-                repository.markAsTaken(
-                    logId = log.logId,
-                    horaReal = horaReal,
-                    userId = userId,
-                    fueraDeHorario = fueraDeHorario
-                )
-
-                try {
-                    val currentCantidad = _uiState.value.medicationCantidades[log.medicationId] ?: 0.0
-                    val dosis = _uiState.value.medicationDoseAmounts[log.medicationId] ?: 0.0
-                    if (dosis > 0 && currentCantidad > 0) {
-                        val resta = minOf(dosis, currentCantidad)
-                        val nuevaCantidad = currentCantidad - resta
-                        repository.updateStockCantidad(log.medicationId, nuevaCantidad)
-                        val updatedCant = _uiState.value.medicationCantidades.toMutableMap()
-                        updatedCant[log.medicationId] = nuevaCantidad
-                        _uiState.value = _uiState.value.copy(medicationCantidades = updatedCant)
-                        stockChangeTracker[log.logId] = -resta
-                        checkLowStock(log.medicationId, _uiState.value.medicationNames[log.medicationId] ?: log.medicationId.take(8))
-                    }
-                } catch (e: Exception) {
-                    Log.e("HomeViewModel", "Stock update failed after markAsTaken", e)
-                }
-
-                val updatedLogs = _uiState.value.logs.map {
-                    if (it.logId == log.logId) it.copy(
-                        estado = "tomado",
+                val currentUserName = _uiState.value.userNames[userId] ?: repository.getUserName(userId)
+                val takeResult = try {
+                    repository.markAsTakenAtomic(
+                        logId = log.logId,
                         horaReal = horaReal,
                         userId = userId,
-                        fueraDeHorario = fueraDeHorario
-                    ) else it
+                        fueraDeHorario = fueraDeHorario,
+                        razonFueraHorario = cleanReason,
+                        doseAmount = dosis,
+                        isTreatmentMedication = false,
+                        responsibleUserName = currentUserName
+                    )
+                } catch (e: FirebaseRepository.DoseAlreadyMarkedException) {
+                    processingLogId = null
+                    val freshLog = runCatching { repository.getLogById(log.logId) }.getOrNull()
+                    _uiState.value = _uiState.value.copy(
+                        logs = if (freshLog != null) _uiState.value.logs.map { if (it.logId == log.logId) freshLog else it } else _uiState.value.logs,
+                        error = str(
+                            R.string.vm_home_already_marked_fmt,
+                            _uiState.value.userNames[e.markedByUid] ?: str(R.string.vm_home_another_user)
+                        )
+                    )
+                    return@launch
                 }
 
-                val currentUserName = _uiState.value.userNames[userId] ?: repository.getUserName(userId)
+                val updatedCant = _uiState.value.medicationCantidades.toMutableMap()
+                if (takeResult.newStock != null) {
+                    updatedCant[log.medicationId] = takeResult.newStock
+                }
+                val updatedLogs = _uiState.value.logs.map {
+                    if (it.logId == log.logId) takeResult.log else it
+                }
                 val updatedUserNames = _uiState.value.userNames.toMutableMap()
                 updatedUserNames[userId] = currentUserName
 
                 _uiState.value = _uiState.value.copy(
                     logs = updatedLogs,
+                    medicationCantidades = updatedCant,
                     userNames = updatedUserNames
                 )
+                if (takeResult.actualDeducted > 1e-6) {
+                    checkLowStock(log.medicationId, com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId]))
+                }
 
                 NotificationHelper.cancelAllAlarms(context, log.medicationId)
 
-                val medName = _uiState.value.medicationNames[log.medicationId] ?: log.medicationId.take(8)
-                val notifMensaje = if (log.familyId.isNotBlank()) "$currentUserName administró $medName a las $horaReal" else "Se administró $medName"
-                addNotification(notifMensaje, log.familyId)
+                val medName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
+                val extraMotivo = cleanReason?.let { " · Fuera de horario ($it)" } ?: ""
+                val notifMensaje = if (log.familyId.isNotBlank()) "$currentUserName administró $medName a las $horaReal$extraMotivo" else "Se administró $medName$extraMotivo"
+                addNotification(
+                    notifMensaje,
+                    log.familyId,
+                    log.treatmentId,
+                    log.medicationId,
+                    "paciente_principal",
+                    log.logId,
+                    "dose_taken"
+                )
 
                 if (log.familyId.isNotBlank()) {
-                    notifyFamilyMembers(notifMensaje, log.familyId, log.treatmentId)
+                    notifyFamilyMembers(notifMensaje, log.familyId, log.treatmentId, log.medicationId, "paciente_principal", log.logId, "dose_taken")
                 }
 
                 if (SettingsManager.areNotificationsEnabled()) {
@@ -268,8 +527,22 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                         userName = currentUserName,
                         medicationName = medName,
                         hora = horaReal,
-                        familyId = log.familyId
+                        familyId = log.familyId,
+                        treatmentId = log.treatmentId,
+                        patientId = "paciente_principal",
+                        medicationId = log.medicationId
                     )
+                }
+
+                if (log.treatmentId.isNotBlank()) {
+                    val completion = withContext(Dispatchers.IO) {
+                        repository.checkAndCompleteTreatment(log.treatmentId)
+                    }
+                    if (completion != null) {
+                        _uiState.value = _uiState.value.copy(
+                            completedTreatmentEvent = completion.treatment
+                        )
+                    }
                 }
 
             } catch (e: Exception) {
@@ -283,16 +556,39 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         if (processingLogId == log.logId) return
         processingLogId = log.logId
         viewModelScope.launch {
-            val isFamily = log.familyId.isNotBlank()
-            if (isFamily && !NetworkUtils.checkConnection(context)) {
+            if (com.feliz.medfamilia.util.DoseAutoClosurePolicy.shouldLockActions(log)) {
+                processingLogId = null
+                _uiState.value = _uiState.value.copy(error = str(R.string.vm_dose_expired_24h))
+                return@launch
+            }
+            val userId = repository.getCurrentUserId() ?: run { processingLogId = null; return@launch }
+            if (!NetworkUtils.checkConnection(context)) {
+                val queued = com.feliz.medfamilia.util.OfflineDoseQueueStore.enqueue(
+                    context,
+                    com.feliz.medfamilia.util.PendingDoseAction(
+                        actionId = java.util.UUID.randomUUID().toString(),
+                        ownerUid = userId,
+                        logId = log.logId,
+                        treatmentId = log.treatmentId,
+                        medicationId = log.medicationId,
+                        familyId = log.familyId,
+                        medicationName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId]),
+                        fecha = log.fecha,
+                        horaProgramada = log.horaProgramada,
+                        scheduledAtMillis = com.feliz.medfamilia.util.DoseAutoClosurePolicy.effectiveScheduledAtMillis(log) ?: 0L,
+                        actionType = com.feliz.medfamilia.util.OfflineDoseActionType.MARK_NOT_TAKEN,
+                        razon = razon,
+                        isTreatmentMedication = false
+                    )
+                )
                 processingLogId = null
                 _uiState.value = _uiState.value.copy(
-                    error = "Sin conexión. Se requiere internet para tratamientos grupales."
+                    offlineDoseActions = queued,
+                    error = str(R.string.vm_dose_queued_offline)
                 )
                 return@launch
             }
             try {
-                val userId = repository.getCurrentUserId() ?: run { processingLogId = null; return@launch }
                 repository.updateLogRazon(log.logId, razon)
                 val updatedLogs = _uiState.value.logs.map {
                     if (it.logId == log.logId) it.copy(
@@ -304,14 +600,25 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                 _uiState.value = _uiState.value.copy(logs = updatedLogs)
 
                 val currentUserName = _uiState.value.userNames[userId] ?: repository.getUserName(userId)
-                val medicationName = _uiState.value.medicationNames[log.medicationId] ?: log.medicationId.take(8)
+                val medicationName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
                 val notifMensaje = if (log.familyId.isNotBlank()) "$currentUserName reportó que $medicationName no fue tomado. Razón: $razon" else "Se marcó como no administrado $medicationName - $razon"
-                addNotification(notifMensaje, log.familyId)
+                addNotification(
+                    notifMensaje,
+                    log.familyId,
+                    log.treatmentId,
+                    log.medicationId,
+                    "paciente_principal",
+                    log.logId,
+                    "dose_missed"
+                )
                 if (log.familyId.isNotBlank()) {
-                    notifyFamilyMembers(notifMensaje, log.familyId, log.treatmentId)
+                    notifyFamilyMembers(notifMensaje, log.familyId, log.treatmentId, log.medicationId, "paciente_principal", log.logId, "dose_missed")
                 }
                 if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showNotTakenNotification(context, currentUserName, medicationName, razon, log.familyId)
+                    NotificationHelper.showNotTakenNotification(
+                        context, currentUserName, medicationName, razon, log.familyId,
+                        log.treatmentId, "paciente_principal", log.medicationId
+                    )
                 }
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
@@ -320,43 +627,132 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         }
     }
 
-    fun undoMark(log: MedicationLog, patientId: String) {
+    fun undoMark(log: MedicationLog, patientId: String, reason: String) {
         if (processingLogId == log.logId) return
-        if (!DateTimeUtils.isWithin24Hours(log.fecha, log.horaReal, log.horaProgramada)) {
+        val currentState = log.estado.lowercase()
+        if (currentState != "tomado" && currentState != "olvidado" && currentState != "no_tomado") {
+            _uiState.value = _uiState.value.copy(error = str(R.string.vm_home_revert_only_marked))
+            return
+        }
+        val cleanReason = com.feliz.medfamilia.util.DoseJustificationPolicy.validateMandatoryReason(reason)
+            .getOrElse {
+                _uiState.value = _uiState.value.copy(error = str(R.string.crev_reason_err_empty))
+                return
+            }
+        if (com.feliz.medfamilia.util.DoseAutoClosurePolicy.shouldLockActions(log)) {
             _uiState.value = _uiState.value.copy(
-                error = "La ventana de reversión ha expirado (máximo 24 horas desde la administración)."
+                error = str(R.string.vm_dose_expired_24h)
             )
             return
         }
         processingLogId = log.logId
-        Log.d("HomeViewModel", "undoMark: ${log.logId}")
         viewModelScope.launch {
-            val isFamily = log.familyId.isNotBlank()
-            val restoresStock = stockChangeTracker.containsKey(log.logId)
-            val requiresInternet = isFamily || restoresStock
-            if (requiresInternet && !NetworkUtils.checkConnection(context)) {
+            val dose = _uiState.value.medicationDoseAmounts[log.medicationId] ?: 0.0
+            val userId = repository.getCurrentUserId() ?: run { processingLogId = null; return@launch }
+            if (!NetworkUtils.checkConnection(context)) {
+                val queued = com.feliz.medfamilia.util.OfflineDoseQueueStore.enqueue(
+                    context,
+                    com.feliz.medfamilia.util.PendingDoseAction(
+                        actionId = java.util.UUID.randomUUID().toString(),
+                        ownerUid = userId,
+                        logId = log.logId,
+                        treatmentId = log.treatmentId,
+                        medicationId = log.medicationId,
+                        familyId = log.familyId,
+                        medicationName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId]),
+                        fecha = log.fecha,
+                        horaProgramada = log.horaProgramada,
+                        scheduledAtMillis = com.feliz.medfamilia.util.DoseAutoClosurePolicy.effectiveScheduledAtMillis(log) ?: 0L,
+                        actionType = com.feliz.medfamilia.util.OfflineDoseActionType.UNDO,
+                        razon = cleanReason,
+                        doseAmount = dose,
+                        isTreatmentMedication = false
+                    )
+                )
                 processingLogId = null
                 _uiState.value = _uiState.value.copy(
-                    error = "Sin conexión. Se requiere internet para revertir stock o tratamientos grupales."
+                    offlineDoseActions = queued,
+                    error = str(R.string.vm_dose_queued_offline)
                 )
                 return@launch
             }
             try {
-                val cambio = stockChangeTracker.remove(log.logId) ?: 0.0
-                if (cambio < 0.0) {
-                    val cantidadARestaurar = -cambio
-                    val currentCantidad = _uiState.value.medicationCantidades[log.medicationId] ?: 0.0
-                    val nuevaCantidad = currentCantidad + cantidadARestaurar
-                    repository.updateStockCantidad(log.medicationId, nuevaCantidad)
+                val reversal = repository.reverseMedicationLogAtomic(
+                    logId = log.logId,
+                    doseAmount = dose,
+                    isTreatmentMedication = false,
+                    reason = cleanReason,
+                    expectedPreviousEstado = currentState
+                )
+
+                if (reversal.newStock != null) {
                     val updatedCant = _uiState.value.medicationCantidades.toMutableMap()
-                    updatedCant[log.medicationId] = nuevaCantidad
+                    updatedCant[log.medicationId] = reversal.newStock
                     _uiState.value = _uiState.value.copy(medicationCantidades = updatedCant)
                 }
-                repository.resetLog(log.logId)
-                val updatedLogs = _uiState.value.logs.map {
-                    if (it.logId == log.logId) it.copy(horaReal = null, userId = "", estado = "pendiente") else it
+                if (reversal.legacyStockUnknown) {
+                    _uiState.value = _uiState.value.copy(
+                        error = str(R.string.vm_home_revert_legacy_no_stock)
+                    )
                 }
-                _uiState.value = _uiState.value.copy(logs = updatedLogs)
+
+                val medName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
+                val reason = reversal.reason.takeIf { it.isNotBlank() }?.let { " Motivo: $it" } ?: ""
+                val msg = "REVERSIÓN DE MEDICAMENTO\n${reversal.actorName} modificó el registro de administración de $medName para ${reversal.patientName}.\nEstado anterior: ${reversal.previousState}. Nuevo estado: ${reversal.newState}. Fecha: ${reversal.date}. Hora: ${reversal.time}.$reason"
+                val targetRoute = if (log.treatmentId.isNotBlank()) "treatment_home/${log.treatmentId}" else "home"
+
+                addNotification(
+                    msg,
+                    log.familyId,
+                    log.treatmentId,
+                    log.medicationId,
+                    "paciente_principal",
+                    log.logId,
+                    "dose_reversal",
+                    targetRoute
+                )
+                if (log.familyId.isNotBlank()) {
+                    notifyFamilyMembers(
+                        msg,
+                        log.familyId,
+                        log.treatmentId,
+                        log.medicationId,
+                        "paciente_principal",
+                        log.logId,
+                        "dose_reversal",
+                        targetRoute
+                    )
+                }
+
+                if (SettingsManager.areNotificationsEnabled()) {
+                    NotificationHelper.showReversalNotification(
+                        context = context,
+                        patientName = reversal.patientName,
+                        medicationName = medName,
+                        previousState = reversal.previousState,
+                        newState = reversal.newState,
+                        actorName = reversal.actorName,
+                        date = reversal.date,
+                        time = reversal.time,
+                        reason = reversal.reason,
+                        familyId = log.familyId,
+                        treatmentId = log.treatmentId,
+                        medicationId = log.medicationId,
+                        logId = log.logId
+                    )
+                }
+
+                loadData(patientId)
+                if (reversal.newState == "TOMADO" && log.treatmentId.isNotBlank()) {
+                    val completion = withContext(Dispatchers.IO) {
+                        repository.checkAndCompleteTreatment(log.treatmentId)
+                    }
+                    if (completion != null) {
+                        _uiState.value = _uiState.value.copy(
+                            completedTreatmentEvent = completion.treatment
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
             }
@@ -369,7 +765,7 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch {
             if (!NetworkUtils.checkConnection(context)) {
                 _uiState.value = _uiState.value.copy(
-                    error = "Sin conexión. No se puede actualizar el stock."
+                    error = str(R.string.vm_home_offline_stock)
                 )
                 return@launch
             }
@@ -378,7 +774,7 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                 val updated = _uiState.value.medicationCantidades.toMutableMap()
                 updated[medicationId] = cantidad
                 _uiState.value = _uiState.value.copy(medicationCantidades = updated)
-                checkLowStock(medicationId, _uiState.value.medicationNames[medicationId] ?: medicationId)
+                checkLowStock(medicationId, com.feliz.medfamilia.util.MedicationDisplay.name(null, _uiState.value.medicationNames[medicationId]))
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
             }
@@ -390,12 +786,14 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch {
             if (!NetworkUtils.checkConnection(context)) {
                 _uiState.value = _uiState.value.copy(
-                    error = "Sin conexión. No se puede eliminar el medicamento."
+                    error = str(R.string.vm_home_offline_delete_med)
                 )
                 return@launch
             }
             try {
+                NotificationHelper.cancelAllAlarms(context, medicationId)
                 repository.deleteMedication(medicationId)
+                // Se retira de la vista operativa; el historial permanece en Firestore.
                 val updatedMeds = _uiState.value.medications.filter { it.medicationId != medicationId }
                 val updatedLogs = _uiState.value.logs.filter { it.medicationId != medicationId }
                 _uiState.value = _uiState.value.copy(
@@ -413,7 +811,7 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch {
             if (!NetworkUtils.checkConnection(context)) {
                 _uiState.value = _uiState.value.copy(
-                    error = "Sin conexión. No se puede actualizar el stock."
+                    error = str(R.string.vm_home_offline_stock)
                 )
                 return@launch
             }
@@ -425,7 +823,7 @@ class HomeViewModel(private val context: Context) : ViewModel() {
 
                 val userId = repository.getCurrentUserId() ?: return@launch
                 val userName = _uiState.value.userNames[userId] ?: repository.getUserName(userId)
-                val medicationName = _uiState.value.medicationNames[medicationId] ?: medicationId
+                val medicationName = com.feliz.medfamilia.util.MedicationDisplay.name(null, _uiState.value.medicationNames[medicationId])
                 val hora = DateTimeUtils.getCurrentTimeString()
 
                 val mensaje = if (disponible) {
@@ -442,39 +840,98 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         }
     }
 
-    private fun addNotification(mensaje: String, familyId: String = "") {
+    fun dismissCompletionCelebration() {
+        _uiState.value = _uiState.value.copy(completedTreatmentEvent = null)
+    }
+
+    private fun addNotification(
+        mensaje: String,
+        familyId: String = "",
+        treatmentId: String = "",
+        medicationId: String = "",
+        patientId: String = "paciente_principal",
+        logId: String = "",
+        type: String = "generic",
+        targetRoute: String = ""
+    ) {
         viewModelScope.launch {
             val userId = repository.getCurrentUserId() ?: ""
             val effectiveFamilyId = if (familyId.isNotBlank()) familyId else ""
-            NotificationHistory.add(mensaje, userId, effectiveFamilyId)
+            val resolvedRoute = targetRoute.ifBlank {
+                when {
+                    treatmentId.isNotBlank() -> "treatment_home/$treatmentId"
+                    else -> "notifications"
+                }
+            }
+            NotificationHistory.add(mensaje, userId, effectiveFamilyId, treatmentId, type, resolvedRoute, medicationId, patientId, logId)
             val notif = com.feliz.medfamilia.data.model.AppNotification(
                 id = java.util.UUID.randomUUID().toString(),
                 userId = userId,
                 familyId = effectiveFamilyId,
+                treatmentId = treatmentId,
+                medicationId = medicationId,
+                patientId = patientId,
+                logId = logId,
+                type = type,
+                targetRoute = resolvedRoute,
                 mensaje = mensaje,
                 fecha = DateTimeUtils.getTodayString(),
                 hora = DateTimeUtils.getCurrentTimeString(),
-                leido = false
+                leido = false,
+                createdAt = System.currentTimeMillis()
             )
             repository.saveNotification(notif)
         }
     }
 
-    private suspend fun notifyFamilyMembers(mensaje: String, familyId: String, treatmentId: String = "") {
+    private suspend fun notifyFamilyMembers(
+        mensaje: String,
+        familyId: String,
+        treatmentId: String = "",
+        medicationId: String = "",
+        patientId: String = "paciente_principal",
+        logId: String = "",
+        type: String = "generic",
+        targetRoute: String = ""
+    ) {
         if (familyId.isBlank()) return
         val currentUserId = repository.getCurrentUserId() ?: return
+        val resolvedRoute = targetRoute.ifBlank {
+            when {
+                treatmentId.isNotBlank() -> "treatment_home/$treatmentId"
+                else -> "notifications"
+            }
+        }
         try {
+            val family = repository.getFamily(familyId)
+            val treatment = if (treatmentId.isNotBlank()) repository.getTreatment(treatmentId) else null
             val members = repository.getFamilyMembers(familyId)
-            members.filter { it.uid != currentUserId }.forEach { member ->
+            val recipients = if (family != null) {
+                com.feliz.medfamilia.util.FamilyPermissionsPolicy.filterAuthorizedNotificationRecipients(
+                    family = family,
+                    members = members,
+                    treatment = treatment,
+                    actorUid = currentUserId
+                )
+            } else {
+                members.filter { it.uid != currentUserId }
+            }
+            recipients.forEach { member ->
                 val notif = com.feliz.medfamilia.data.model.AppNotification(
                     id = java.util.UUID.randomUUID().toString(),
                     userId = member.uid,
                     familyId = familyId,
                     treatmentId = treatmentId,
+                    medicationId = medicationId,
+                    patientId = patientId,
+                    logId = logId,
+                    type = type,
+                    targetRoute = resolvedRoute,
                     mensaje = mensaje,
                     fecha = DateTimeUtils.getTodayString(),
                     hora = DateTimeUtils.getCurrentTimeString(),
-                    leido = false
+                    leido = false,
+                    createdAt = System.currentTimeMillis()
                 )
                 repository.saveNotification(notif)
             }

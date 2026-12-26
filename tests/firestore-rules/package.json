@@ -1,0 +1,12 @@
+{
+  "name": "medfamily-firestore-rules-tests",
+  "private": true,
+  "description": "Pruebas automatizadas de reglas de seguridad de Firestore para Stock y Chat Familiar",
+  "scripts": {
+    "test": "node --test firestore-rules.test.js"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4",
+    "firebase": "^10.14.1"
+  }
+}

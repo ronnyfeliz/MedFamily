@@ -7,24 +7,30 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.feliz.medfamilia.MainActivity
 import com.feliz.medfamilia.R
 import com.feliz.medfamilia.data.repository.FirebaseRepository
 import com.feliz.medfamilia.data.model.*
+import com.feliz.medfamilia.util.ChatMessageNotifier
 import com.feliz.medfamilia.util.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class MedicationForegroundService : Service() {
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val repository = FirebaseRepository()
 
     companion object {
+        private const val TAG = "MedForegroundService"
         const val FOREGROUND_CHANNEL_ID = "med_familia_foreground"
         const val FOREGROUND_NOTIFICATION_ID = 1001
         const val PATIENT_ID = "paciente_principal"
@@ -50,9 +56,35 @@ class MedicationForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(FOREGROUND_NOTIFICATION_ID, buildForegroundNotification())
+        try {
+            val notification = buildForegroundNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    FOREGROUND_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to enter foreground mode", e)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         scheduleAlarms()
+        ChatMessageNotifier.startMonitor(applicationContext)
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout reached for type=$fgsType; stopping safely")
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -60,56 +92,22 @@ class MedicationForegroundService : Service() {
     private fun scheduleAlarms() {
         serviceScope.launch {
             try {
-                // 1. Obtener medicamentos de paciente principal (legado)
-                val legacyMeds = repository.getMedications(PATIENT_ID, "")
-                
-                // 2. Obtener todos los tratamientos activos
-                val activeTreatments = repository.getAllTreatments().filter { it.estado == "Activo" }
-                val treatmentMeds = activeTreatments.flatMap { repository.getTreatmentMedications(it.treatmentId) }
-
-                // 3. Agrupar IDs únicos para recuperar horarios en batch
-                val allMedIds = (legacyMeds.map { it.medicationId } + treatmentMeds.map { it.medicationId }).distinct()
-                val allSchedules = repository.getSchedulesForMedications(allMedIds)
-
-                // 4. Reprogramar alarmas clásicas (legado)
-                legacyMeds.forEach { med ->
-                    allSchedules[med.medicationId]?.forEach { schedule ->
-                        NotificationHelper.scheduleAllAlarms(
-                            context = applicationContext,
-                            medicationId = med.medicationId,
-                            medicationName = med.nombre,
-                            horaProgramada = schedule.horaProgramada,
-                            ventanaFin = schedule.ventanaFin
-                        )
-                    }
-                }
-
-                // 5. Reprogramar alarmas de tratamientos activos
-                treatmentMeds.forEach { med ->
-                    allSchedules[med.medicationId]?.forEach { schedule ->
-                        NotificationHelper.scheduleAllAlarms(
-                            context = applicationContext,
-                            medicationId = med.medicationId,
-                            medicationName = med.nombre,
-                            horaProgramada = schedule.horaProgramada,
-                            ventanaFin = schedule.ventanaFin
-                        )
-                    }
-                }
+                repository.syncDeviceReminders(applicationContext)
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e(TAG, "Failed to sync device reminders", e)
             }
         }
     }
 
     private fun createForegroundChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val lctx = com.feliz.medfamilia.util.AppLocaleManager.localizedContext(this)
             val channel = NotificationChannel(
                 FOREGROUND_CHANNEL_ID,
-                "MedFamily Servicio",
+                lctx.getString(R.string.svc_fg_channel_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Servicio activo de recordatorios"
+                description = lctx.getString(R.string.svc_fg_channel_desc)
                 setShowBadge(false)
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -124,10 +122,11 @@ class MedicationForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val lctx = com.feliz.medfamilia.util.AppLocaleManager.localizedContext(this)
         return NotificationCompat.Builder(this, FOREGROUND_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("MedFamily activo")
-            .setContentText("Recordatorios de medicación en curso")
+            .setContentTitle(lctx.getString(R.string.svc_fg_title))
+            .setContentText(lctx.getString(R.string.svc_fg_body))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pendingIntent)
             .setOngoing(true)

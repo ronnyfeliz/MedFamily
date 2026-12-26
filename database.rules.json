@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "presence": {
+      "$familyId": {
+        ".read": "auth != null && root.child('family_members/' + $familyId + '/' + auth.uid).exists()",
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid"
+        }
+      }
+    }
+  }
+}

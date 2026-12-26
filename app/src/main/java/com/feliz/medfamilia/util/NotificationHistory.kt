@@ -11,10 +11,30 @@ object NotificationHistory {
     private val _notifications = MutableStateFlow<List<AppNotification>>(emptyList())
     val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
 
+    private val _unreadCountFlow = MutableStateFlow(0)
+    val unreadCountFlow: StateFlow<Int> = _unreadCountFlow.asStateFlow()
+
     val unreadCount: Int
         get() = _notifications.value.count { !it.leido }
 
-    fun add(mensaje: String, userId: String = "", familyId: String = "", treatmentId: String = "") {
+    private fun publish(list: List<AppNotification>) {
+        val sorted = NotificationCenterEngine.deduplicateAndSort(list)
+        _notifications.value = sorted
+        _unreadCountFlow.value = sorted.count { !it.leido }
+    }
+
+    fun add(
+        mensaje: String,
+        userId: String = "",
+        familyId: String = "",
+        treatmentId: String = "",
+        type: String = "generic",
+        targetRoute: String = "",
+        medicationId: String = "",
+        patientId: String = "",
+        logId: String = "",
+        appointmentId: String = ""
+    ) {
         val now = DateTimeUtils.getCurrentTimeString()
         val today = DateTimeUtils.getTodayString()
         val notification = AppNotification(
@@ -22,37 +42,55 @@ object NotificationHistory {
             userId = userId,
             familyId = familyId,
             treatmentId = treatmentId,
+            medicationId = medicationId,
+            patientId = patientId,
+            logId = logId,
+            appointmentId = appointmentId,
+            type = type,
+            targetRoute = targetRoute,
             mensaje = mensaje,
             fecha = today,
             hora = now,
-            leido = false
+            leido = false,
+            createdAt = System.currentTimeMillis()
         )
-        _notifications.value = listOf(notification) + _notifications.value
+        publish(listOf(notification) + _notifications.value)
     }
 
     fun markAsRead(notificationId: String) {
-        _notifications.value = _notifications.value.map {
+        publish(_notifications.value.map {
             if (it.id == notificationId) it.copy(leido = true) else it
-        }
+        })
     }
 
-    fun markAllAsRead() {
-        _notifications.value = _notifications.value.map { it.copy(leido = true) }
+    fun markAsUnread(notificationId: String) {
+        publish(_notifications.value.map {
+            if (it.id == notificationId) it.copy(leido = false) else it
+        })
     }
 
     fun remove(notificationId: String) {
-        _notifications.value = _notifications.value.filter { it.id != notificationId }
+        publish(_notifications.value.filter { it.id != notificationId })
+    }
+
+    fun markAllAsRead() {
+        publish(_notifications.value.map { it.copy(leido = true) })
+    }
+
+    fun clear() {
+        publish(emptyList())
     }
 
     fun clearAll() {
-        _notifications.value = emptyList()
+        publish(emptyList())
     }
 
-    fun setFromFirestore(notifications: List<AppNotification>) {
-        val existingIds = _notifications.value.map { it.id }.toSet()
-        val newOnes = notifications.filter { it.id !in existingIds }
-        if (newOnes.isNotEmpty()) {
-            _notifications.value = (_notifications.value + newOnes).sortedByDescending { "${it.fecha} ${it.hora}" }
+    fun setFromFirestore(list: List<AppNotification>, nowMillis: Long = System.currentTimeMillis()) {
+        val remoteIds = list.map { it.id }.toSet()
+        // Conserva solo notificaciones locales muy recientes aún en tránsito hacia Firestore
+        val freshLocalOnly = _notifications.value.filter {
+            it.id !in remoteIds && (nowMillis - it.createdAt) in 0L..20_000L
         }
+        publish(list + freshLocalOnly)
     }
 }

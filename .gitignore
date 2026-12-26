@@ -1,16 +1,59 @@
+# Android / Gradle / Kotlin
 *.iml
-.gradle
+.gradle/
+**/.gradle/
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
 local.properties
+.idea/
+/.idea/
+captures/
+/captures
+.externalNativeBuild/
+.cxx/
+.kotlin/
+/build/
+**/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Signing keys & credentials (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pepk
+signing.properties
+keystore.properties
+key.properties
+.env
+.env.*
+*service-account*.json
+*firebase-adminsdk*.json
+
+# Firebase local config & emulator logs
 app/google-services.json
+firestore-debug.log
+firebase-debug.log
+ui-debug.log
+pglite-debug.log
+*.log
+.firebase/
+
+# Node.js / tests / Cloud Functions
+node_modules/
+tests/**/node_modules/
+functions/node_modules/
+
+# Personal / unrelated legacy study files (kept locally, excluded from repo)
+CODIGO_LEGACY/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.bak
+*.tmp

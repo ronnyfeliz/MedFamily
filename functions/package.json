@@ -1,0 +1,15 @@
+{
+  "name": "medfamily-chat-functions",
+  "description": "Cloud Functions para programacion automatica de apertura y cierre del Chat Familiar de MedFamily",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test scheduleEvaluator.test.js loginRateLimiter.test.js trashPurge.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.6.0",
+    "firebase-functions": "^6.0.1"
+  }
+}

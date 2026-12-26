@@ -7,19 +7,350 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function memberExists(familyId, uid) {
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)/members/$(uid));
+    }
+
     function isMember(familyId) {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid));
+        !isPersonal(familyId) && (
+          memberExists(familyId, request.auth.uid) ||
+          isPrimaryFamilyAdmin(familyId)
+        );
+    }
+
+    function memberData(familyId, uid) {
+      return get(/databases/$(database)/documents/families/$(familyId)/members/$(uid)).data;
+    }
+
+    function isMemberSuspended(mem) {
+      return ('permissionsSuspended' in mem && mem.permissionsSuspended == true) &&
+        (!('suspendedUntil' in mem) || mem.suspendedUntil == null || mem.suspendedUntil == 0 ||
+          (mem.suspendedUntil is number && request.time.toMillis() < mem.suspendedUntil));
+    }
+
+    function famIsOwnerData(fam) {
+      return ('ownerId' in fam && fam.ownerId is string && fam.ownerId != "" &&
+        fam.ownerId == request.auth.uid) ||
+        ((!('ownerId' in fam) || fam.ownerId == null || fam.ownerId == "") &&
+          'createdBy' in fam && fam.createdBy == request.auth.uid);
+    }
+
+    function famIsPrimaryData(fam) {
+      return ('createdBy' in fam && fam.createdBy == request.auth.uid) ||
+        famIsOwnerData(fam);
+    }
+
+    function isPrimaryFamilyAdmin(familyId) {
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) &&
+        famIsPrimaryData(familyData(familyId));
+    }
+
+    function memRole(mem) {
+      return ('role' in mem && mem.role is string) ? mem.role : '';
+    }
+
+    function activeMemberIsRoleIn(familyId, roles) {
+      let mem = memberData(familyId, request.auth.uid);
+      return !isMemberSuspended(mem) && memRole(mem) in roles;
+    }
+
+    function memPermEval(familyId, permKey) {
+      let mem = memberData(familyId, request.auth.uid);
+      let hasExplicit = ('permissions' in mem && mem.permissions is map && permKey in mem.permissions);
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        hasExplicit ? mem.permissions[permKey] == true : (
+          (r == 'admin' && !(permKey in ['familyManageAdmins', 'familyManagePermissions'])) ||
+          (
+            r == 'cuidador' &&
+            !(permKey in [
+              'medDelete', 'treatDelete', 'treatFinalize',
+              'treatApproveRequests', 'treatRejectRequests',
+              'therapyDelete',
+              'stockDeleteProduct', 'shopDeleteList',
+              'familyManageMembers', 'familyManageAdmins',
+              'familyManageInvites', 'familyManageSettings',
+              'familyManagePermissions', 'familyViewAuditLog'
+            ])
+          )
+        )
+      );
+    }
+
+    function hasPerm(familyId, permKey) {
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memPermEval(familyId, permKey))
+        );
+    }
+
+    function memViewEval(familyId, permKey) {
+      let mem = memberData(familyId, request.auth.uid);
+      let hasExplicit = ('permissions' in mem && mem.permissions is map && permKey in mem.permissions);
+      return !isMemberSuspended(mem) && (hasExplicit ? mem.permissions[permKey] == true : true);
+    }
+
+    function hasViewPerm(familyId, permKey) {
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memViewEval(familyId, permKey))
+        );
     }
 
     function isAdmin(familyId) {
-      return isMember(familyId) && 
-        get(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid)).data.role == 'admin';
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && activeMemberIsRoleIn(familyId, ['admin']))
+        );
+    }
+
+    function chatCfgExists(fid) {
+      return exists(/databases/$(database)/documents/family_chats/$(fid));
+    }
+
+    function chatCfgObj(fid) {
+      return get(/databases/$(database)/documents/family_chats/$(fid)).data;
+    }
+
+    function chatGroupPermEnabled(fid, flagKey) {
+      return isSignedIn() &&
+        !isPersonal(fid) &&
+        exists(/databases/$(database)/documents/families/$(fid)) &&
+        chatCfgExists(fid) &&
+        chatCfgObj(fid).get(flagKey, false) == true &&
+        (
+          famIsPrimaryData(familyData(fid)) || (
+            memberExists(fid, request.auth.uid) &&
+            memPermEval(fid, 'chatParticipate')
+          )
+        );
     }
 
     function isCuidador(familyId) {
-      return isMember(familyId) &&
-        get(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid)).data.role in ['admin', 'cuidador'];
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && activeMemberIsRoleIn(familyId, ['admin', 'cuidador']))
+        );
+    }
+
+    // Helpers compactos multi-permiso (p.get evita macro-expansion AST > 1000)
+    function famMemberUpdateGate(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          memberExists(familyId, request.auth.uid)
+        );
+    }
+
+    function memMedStockViewEval(mem) {
+      return !isMemberSuspended(mem) && (
+        !('permissions' in mem && mem.permissions is map) ||
+        mem.permissions.get('medView', true) == true ||
+        mem.permissions.get('stockView', true) == true ||
+        mem.permissions.get('treatView', true) == true ||
+        mem.permissions.get('shopView', true) == true
+      );
+    }
+
+    function hasMedStockViewPerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memMedStockViewEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function memStockCreateEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('medCreate', false) == true ||
+             mem.permissions.get('stockCreateProduct', false) == true ||
+             mem.permissions.get('treatCreate', false) == true ||
+             mem.permissions.get('treatEdit', false) == true ||
+             mem.permissions.get('medDelete', false) == true ||
+             mem.permissions.get('stockDeleteProduct', false) == true)
+          : (r in ['admin', 'cuidador'])
+      );
+    }
+
+    function hasStockCreatePerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memStockCreateEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function memStockQtyEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('stockAdjustQuantities', false) == true ||
+             mem.permissions.get('stockIncrease', false) == true ||
+             mem.permissions.get('stockDecrease', false) == true ||
+             mem.permissions.get('stockRegisterIn', false) == true ||
+             mem.permissions.get('stockRegisterOut', false) == true ||
+             mem.permissions.get('shopMarkPurchased', false) == true ||
+             mem.permissions.get('medMarkTaken', false) == true ||
+             mem.permissions.get('medRevertAdministration', false) == true ||
+             mem.permissions.get('medEdit', false) == true ||
+             mem.permissions.get('stockEditProduct', false) == true)
+          : (r in ['admin', 'cuidador'])
+      );
+    }
+
+    function hasStockQtyWritePerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memStockQtyEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function memStockArchiveEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('medDelete', false) == true ||
+             mem.permissions.get('stockDeleteProduct', false) == true ||
+             mem.permissions.get('stockCreateProduct', false) == true ||
+             mem.permissions.get('medEdit', false) == true ||
+             mem.permissions.get('stockEditProduct', false) == true ||
+             mem.permissions.get('treatEdit', false) == true ||
+             mem.permissions.get('treatDelete', false) == true ||
+             mem.permissions.get('medEditSchedulesAndDoses', false) == true)
+          : (r in ['admin', 'cuidador'])
+      );
+    }
+
+    function hasStockArchivePerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memStockArchiveEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function memStockEditEval(mem, allowQty, allowArchive) {
+      let r = memRole(mem);
+      let isAdminOrCuidador = r in ['admin', 'cuidador'];
+      return !isMemberSuspended(mem) && (
+        !('permissions' in mem && mem.permissions is map)
+          ? isAdminOrCuidador
+          : (
+              mem.permissions.get('medEdit', false) == true ||
+              mem.permissions.get('stockEditProduct', false) == true ||
+              (allowQty && memStockQtyEval(mem)) ||
+              (allowArchive && memStockArchiveEval(mem))
+            )
+      );
+    }
+
+    function memTmEditEval(mem, allowQty, allowArchive) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        !('permissions' in mem && mem.permissions is map)
+          ? (r in ['admin', 'cuidador'])
+          : (
+              mem.permissions.get('medEdit', false) == true ||
+              mem.permissions.get('stockEditProduct', false) == true ||
+              mem.permissions.get('treatEdit', false) == true ||
+              (allowQty && memStockQtyEval(mem)) ||
+              (allowArchive && memStockArchiveEval(mem))
+            )
+      );
+    }
+
+    function hasMedUpdatePerm(familyId, allowQty, allowArchive) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memStockEditEval(memberData(familyId, request.auth.uid), allowQty, allowArchive))
+        );
+    }
+
+    function hasTmUpdatePerm(familyId, allowQty, allowArchive) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) && memTmEditEval(memberData(familyId, request.auth.uid), allowQty, allowArchive))
+        );
+    }
+
+    function memStockMovementReadEval(mem) {
+      return !isMemberSuspended(mem) && (
+        !('permissions' in mem && mem.permissions is map) ||
+        mem.permissions.get('stockViewMovements', false) == true ||
+        mem.permissions.get('treatViewHistory', false) == true
+      );
+    }
+
+    function hasStockMovementReadPerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsOwnerData(familyData(familyId)) ||
+          (familyData(familyId).get('deleted', false) != true &&
+            memberExists(familyId, request.auth.uid) &&
+            memStockMovementReadEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function memNotifCreateEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        !('permissions' in mem && mem.permissions is map)
+          ? (r in ['admin', 'cuidador'])
+          : (r == 'admin' ||
+             mem.permissions.get('medCreate', false) == true ||
+             mem.permissions.get('medEdit', false) == true ||
+             mem.permissions.get('medDelete', false) == true ||
+             mem.permissions.get('medMarkTaken', false) == true ||
+             mem.permissions.get('medMarkNotTaken', false) == true ||
+             mem.permissions.get('medRevertAdministration', false) == true ||
+             mem.permissions.get('treatCreate', false) == true ||
+             mem.permissions.get('treatEdit', false) == true ||
+             mem.permissions.get('treatDelete', false) == true ||
+             mem.permissions.get('treatFinalize', false) == true ||
+             mem.permissions.get('therapyCreate', false) == true ||
+             mem.permissions.get('therapyEdit', false) == true ||
+             mem.permissions.get('therapyScheduleSessions', false) == true ||
+             mem.permissions.get('therapyMarkCompleted', false) == true ||
+             mem.permissions.get('therapyMarkNotCompleted', false) == true ||
+             mem.permissions.get('therapyRevertSession', false) == true ||
+             mem.permissions.get('therapyManagePayments', false) == true ||
+             mem.permissions.get('stockCreateProduct', false) == true ||
+             mem.permissions.get('stockEditProduct', false) == true ||
+             mem.permissions.get('stockDeleteProduct', false) == true ||
+             mem.permissions.get('stockIncrease', false) == true ||
+             mem.permissions.get('stockDecrease', false) == true ||
+             mem.permissions.get('stockRegisterIn', false) == true ||
+             mem.permissions.get('stockRegisterOut', false) == true ||
+             mem.permissions.get('stockAdjustQuantities', false) == true ||
+             mem.permissions.get('shopAddItem', false) == true ||
+             mem.permissions.get('shopMarkPurchased', false) == true ||
+             mem.permissions.get('chatParticipate', false) == true)
+      );
+    }
+
+    function hasNotificationCreatePerm(familyId) {
+      return famMemberUpdateGate(familyId) && (
+        famIsPrimaryData(familyData(familyId)) ||
+        memNotifCreateEval(memberData(familyId, request.auth.uid))
+      );
     }
 
     function isPersonal(familyId) {
@@ -30,163 +361,1546 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function treatmentExists(treatmentId) {
+      return treatmentId != "" &&
+        exists(/databases/$(database)/documents/treatments/$(treatmentId));
+    }
+
+    function treatmentData(treatmentId) {
+      return get(/databases/$(database)/documents/treatments/$(treatmentId)).data;
+    }
+
+    function ownsTreatmentId(treatmentId) {
+      return treatmentExists(treatmentId) && treatmentOwner(treatmentData(treatmentId));
+    }
+
+    function treatmentOwner(data) {
+      return isSignedIn() && (
+        ('ownerId' in data && data.ownerId != null && data.ownerId != "" &&
+          data.ownerId == request.auth.uid) ||
+        ((!('ownerId' in data) || data.ownerId == null || data.ownerId == "") &&
+          'createdBy' in data && data.createdBy != null && data.createdBy != "" &&
+          data.createdBy == request.auth.uid) ||
+        ((!('ownerId' in data) || data.ownerId == null || data.ownerId == "") &&
+          (!('createdBy' in data) || data.createdBy == null || data.createdBy == "") &&
+          'userId' in data && data.userId == request.auth.uid)
+      );
+    }
+
+    function ownsPersonalTreatment(data) {
+      return isSignedIn() && isPersonal(data.familyId) && (
+        ('userId' in data && data.userId == request.auth.uid) ||
+        ('createdBy' in data && data.createdBy == request.auth.uid) ||
+        ('ownerId' in data && data.ownerId == request.auth.uid)
+      );
+    }
+
+    function treatmentIsActive(treatmentId) {
+      return treatmentExists(treatmentId) && (
+        !('estado' in treatmentData(treatmentId)) ||
+        treatmentData(treatmentId).estado == 'Activo'
+      );
+    }
+
+    function treatmentAllowsConfigEdits(treatmentId) {
+      return treatmentExists(treatmentId) && (
+        !('estado' in treatmentData(treatmentId)) ||
+        treatmentData(treatmentId).estado in ['Activo', 'Archivado']
+      );
+    }
+
+    function personalMedicationDocExists(medicationId) {
+      return medicationId != "" &&
+        exists(/databases/$(database)/documents/medications/$(medicationId));
+    }
+
+    function ownsPersonalMedicationDoc(medicationId) {
+      return personalMedicationDocExists(medicationId) &&
+        isPersonal(get(/databases/$(database)/documents/medications/$(medicationId)).data.familyId) &&
+        ('userId' in get(/databases/$(database)/documents/medications/$(medicationId)).data &&
+          get(/databases/$(database)/documents/medications/$(medicationId)).data.userId == request.auth.uid);
+    }
+
+    function treatmentMedicationDocExists(medicationId) {
+      return medicationId != "" &&
+        exists(/databases/$(database)/documents/treatment_medications/$(medicationId));
+    }
+
+    function medicationTreatmentData(medicationId) {
+      return get(/databases/$(database)/documents/treatment_medications/$(medicationId)).data;
+    }
+
+    function ownsMedicationTreatment(medicationId) {
+      return medicationId != "" && (
+        (treatmentMedicationDocExists(medicationId) &&
+          ownsTreatmentId(medicationTreatmentData(medicationId).treatmentId)) ||
+        (!treatmentMedicationDocExists(medicationId) &&
+          ownsPersonalMedicationDoc(medicationId))
+      );
+    }
+
+    function medicationTreatmentIsActive(medicationId) {
+      return medicationId != "" && (
+        (treatmentMedicationDocExists(medicationId) &&
+          treatmentAllowsConfigEdits(medicationTreatmentData(medicationId).treatmentId)) ||
+        (!treatmentMedicationDocExists(medicationId) &&
+          personalMedicationDocExists(medicationId))
+      );
+    }
+
+    function familyData(familyId) {
+      return get(/databases/$(database)/documents/families/$(familyId)).data;
+    }
+
+    // Propietario administrativo actual (retrocompatible con createdBy).
+    function isFamilyOwner(familyId) {
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) &&
+        famIsOwnerData(familyData(familyId));
+    }
+
+    function changesOwnerFields() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(['ownerId', 'chatOwnerId', 'deleted', 'deletedAt', 'deletedBy', 'deletionReason']);
+    }
+
+    // La eliminacion logica la ejecuta el propietario y despues desvincula los
+    // registros medicos sin borrarlos. Estas funciones limitan esa limpieza a
+    // los campos de relacion, nunca al contenido clinico.
+    function familyDeletionCleanup(familyId) {
+      return isSignedIn() && familyId != "" && isFamilyOwner(familyId) &&
+        ('deleted' in familyData(familyId)) &&
+        familyData(familyId).deleted == true;
+    }
+
+    function onlyFamilyFieldChanged() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId']);
+    }
+
+    // Tras desvincular un tratamiento, su propietario limpia la relacion
+    // familiar de los registros dependientes sin tocar el contenido clinico.
+    function treatmentUnlinkCleanup(treatmentId) {
+      return isSignedIn() && treatmentExists(treatmentId) &&
+        (!('familyId' in treatmentData(treatmentId)) ||
+          treatmentData(treatmentId).familyId == "") &&
+        treatmentOwner(treatmentData(treatmentId));
+    }
+
+    // Un administrador puede limpiar la relacion de registros historicos de un
+    // tratamiento que ya quedo privado, sin acceder a su contenido.
+    function privateTreatmentRecordsCleanup(treatmentId, familyId) {
+      return isSignedIn() && treatmentExists(treatmentId) && familyId != "" &&
+        isCuidador(familyId) &&
+        (!('familyId' in treatmentData(treatmentId)) ||
+          treatmentData(treatmentId).familyId == "");
+    }
+
+    function onlyDetachFieldsChanged() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['familyId', 'userId', 'ownerId', 'createdBy']);
+    }
+
     // ==================== FAMILIAS ====================
+    function validCapacityLimits(data) {
+      return (!('maxMembers' in data) || (data.maxMembers is int && data.maxMembers >= 2 && data.maxMembers <= 50)) &&
+        (!('activeMemberCount' in data) || (data.activeMemberCount is int && data.activeMemberCount >= 0));
+    }
+
+    function memberJoinCapacityIncrement(fid) {
+      return isSignedIn() &&
+        !exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMemberCount', 'updatedAt']) &&
+        (!('deleted' in resource.data) || resource.data.deleted == false) &&
+        request.resource.data.activeMemberCount == (
+          (('activeMemberCount' in resource.data && resource.data.activeMemberCount >= 0) ? resource.data.activeMemberCount : 0) + 1
+        ) &&
+        request.resource.data.activeMemberCount <= (
+          ('maxMembers' in resource.data && resource.data.maxMembers >= 2) ? resource.data.maxMembers : 10
+        );
+    }
+
+    function memberLeaveCapacityDecrement(fid) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+        !existsAfter(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMemberCount', 'updatedAt']) &&
+        request.resource.data.activeMemberCount >= 0;
+    }
+
+    function validGroupPhotoUrl(url) {
+      return url is string &&
+        url.size() <= 1000 && (
+          url == '' ||
+          url.matches('^preset://[a-z0-9_]+$') ||
+          url.matches('^https://[^\\s]+$')
+        );
+    }
+
+    function validGroupInfoStrings(nameVal, descVal) {
+      return nameVal is string &&
+        nameVal.size() >= 3 &&
+        nameVal.size() <= 60 &&
+        descVal is string &&
+        descVal.size() <= 250;
+    }
+
+    function validFamilyAvatarFields(data) {
+      let mode = data.get('avatarMode', '');
+      let url = data.get('avatarUrl', '');
+      let style = data.get('avatarStyle', '');
+      let seed = data.get('avatarSeed', '');
+      let color = data.get('avatarColorHex', '');
+      return (mode is string && mode in ['', 'INITIALS', 'IMAGE']) &&
+        (url is string && url.size() <= 512 && (url == '' || url.matches('^https://[^\\s]+$'))) &&
+        (mode != 'INITIALS' || url == '') &&
+        (mode != 'IMAGE' || url != '') &&
+        (style is string && (style == '' || style.matches('^[a-z0-9-]{1,40}$'))) &&
+        (seed is string && seed.size() <= 80) &&
+        (color is string && (color == '' || color.matches('^#[0-9A-Fa-f]{6}$')));
+    }
+
     match /families/{familyId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn();
-      allow update: if isAdmin(familyId);
-      allow delete: if isAdmin(familyId);
+      allow create: if isSignedIn() &&
+        request.resource.data.createdBy == request.auth.uid &&
+        (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid) &&
+        validGroupInfoStrings(request.resource.data.name, request.resource.data.get('description', '')) &&
+        validFamilyAvatarFields(request.resource.data) &&
+        validCapacityLimits(request.resource.data);
+      // Identidad, avatar y configuracion: EXCLUSIVAMENTE creador, propietario o administrador designado activo.
+      // Miembros con permiso delegado solo de invitaciones unicamente pueden actualizar campos de invitacion.
+      allow update: if (
+        isAdmin(familyId) &&
+        request.resource.data.createdBy == resource.data.createdBy &&
+        (!changesOwnerFields() || isFamilyOwner(familyId)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['allowSelfTreatmentShareApproval']) ||
+          isPrimaryFamilyAdmin(familyId)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name', 'description']) ||
+          validGroupInfoStrings(request.resource.data.name, request.resource.data.get('description', ''))) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarMode', 'avatarUrl', 'avatarStyle', 'avatarSeed', 'avatarColorHex']) ||
+          validFamilyAvatarFields(request.resource.data)) &&
+        validCapacityLimits(request.resource.data) &&
+        (!('maxMembers' in request.resource.data) || !('activeMemberCount' in request.resource.data) ||
+          request.resource.data.maxMembers >= request.resource.data.activeMemberCount)
+      ) || (
+        hasPerm(familyId, 'familyManageInvites') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'inviteCode', 'inviteToken', 'inviteLink', 'inviteExpiresAt', 'inviteRevoked', 'updatedAt'
+        ])
+      ) || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'activeMemberCount', 'updatedAt', 'inviteCode', 'inviteToken', 'inviteLink', 'inviteExpiresAt', 'inviteRevoked'
+        ]) &&
+        chatGroupPermEnabled(familyId, 'allowMemberManageParticipants')
+      ) || memberJoinCapacityIncrement(familyId) || memberLeaveCapacityDecrement(familyId);
+      // La eliminación es siempre lógica: nunca se destruye el documento.
+      allow delete: if false;
+    }
+
+    function validSelfJoin(fid, memId) {
+      let fam = familyData(fid);
+      let maxLim = ('maxMembers' in fam && fam.maxMembers >= 2) ? fam.maxMembers : 10;
+      let prevActive = ('activeMemberCount' in fam && fam.activeMemberCount >= 0) ? fam.activeMemberCount : 0;
+      return request.auth.uid == memId &&
+        !exists(/databases/$(database)/documents/families/$(fid)/members/$(memId)) &&
+        (!('role' in request.resource.data) || request.resource.data.role in ['cuidador', 'readonly']) &&
+        (!('deleted' in fam) || fam.deleted == false) &&
+        !('requireJoinApproval' in fam && fam.requireJoinApproval == true) &&
+        prevActive < maxLim &&
+        (
+          !('inviteId' in request.resource.data) ||
+          request.resource.data.inviteId == "" ||
+          (
+            exists(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)) &&
+            get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.familyId == fid &&
+            get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.revoked == false &&
+            (
+              !('expiresAt' in get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data) ||
+              get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.expiresAt == null ||
+              request.time.toMillis() <= get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.expiresAt
+            ) &&
+            (
+              !('maxUses' in get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data) ||
+              get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.maxUses <= 0 ||
+              get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.usedCount <
+                get(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteId)).data.maxUses
+            )
+          )
+        );
     }
 
     match /families/{familyId}/members/{memberId} {
       allow read: if isSignedIn();
-      allow create, update: if isAdmin(familyId) || (request.auth.uid == memberId && !exists(/databases/$(database)/documents/families/$(familyId)/members/$(memberId)));
-      allow delete: if request.auth.uid == memberId || isAdmin(familyId);
+      // Creación permitida a: admin existente, creador al fundar familia en transacción, participante autorizado a administrar participantes (sin crear rol admin), o auto-incorporación validada con invitación y cupo.
+      allow create: if isAdmin(familyId) ||
+        (
+          chatGroupPermEnabled(familyId, 'allowMemberManageParticipants') &&
+          (!('role' in request.resource.data) || request.resource.data.role in ['cuidador', 'readonly'])
+        ) ||
+        (
+          request.auth.uid == memberId &&
+          existsAfter(/databases/$(database)/documents/families/$(familyId)) &&
+          getAfter(/databases/$(database)/documents/families/$(familyId)).data.createdBy == request.auth.uid &&
+          request.resource.data.role == 'admin'
+        ) ||
+        validSelfJoin(familyId, memberId);
+      // Nadie puede auto-elevar ni cambiar sus propios permisos. Solo el creador/propietario, un miembro con familyManagePermissions o con familyManageAdmins (solo para rol/admin designado) puede actualizar a otro integrante no propietario/no creador.
+      allow update: if isSignedIn() &&
+        request.auth.uid != memberId &&
+        (
+          isPrimaryFamilyAdmin(familyId) ||
+          hasPerm(familyId, 'familyManagePermissions') ||
+          hasPerm(familyId, 'familyManageAdmins')
+        ) &&
+        (!('ownerId' in familyData(familyId)) || familyData(familyId).ownerId != memberId) &&
+        (!('createdBy' in familyData(familyId)) || familyData(familyId).createdBy != memberId) &&
+        (
+          isPrimaryFamilyAdmin(familyId) ||
+          (
+            (!('permissionProfile' in request.resource.data) || request.resource.data.permissionProfile != 'PRIMARY_ADMIN') &&
+            (!('permissions' in request.resource.data) || !(request.resource.data.permissions is map) ||
+              !('familyManagePermissions' in request.resource.data.permissions) ||
+              request.resource.data.permissions.familyManagePermissions == false) &&
+            (!('permissions' in request.resource.data) || !(request.resource.data.permissions is map) ||
+              !('familyManageAdmins' in request.resource.data.permissions) ||
+              request.resource.data.permissions.familyManageAdmins == false)
+          )
+        );
+      // El creador y el propietario no pueden ser expulsados por otros
+      // administradores; un administrador tampoco expulsa a otro salvo que la
+      // familia ya este eliminada. La salida voluntaria siempre se permite.
+      allow delete: if request.auth.uid == memberId ||
+        ((isAdmin(familyId) || hasPerm(familyId, 'familyManageMembers') || chatGroupPermEnabled(familyId, 'allowMemberManageParticipants')) && (
+          (('deleted' in familyData(familyId)) && familyData(familyId).deleted == true) ||
+          (
+            // El propietario puede expulsar a cualquier integrante salvo al
+            // creador original. Los demas administradores no pueden expulsar
+            // ni al creador, ni al propietario, ni a otro administrador.
+            (!('createdBy' in familyData(familyId)) || familyData(familyId).createdBy != memberId) &&
+            (
+              isFamilyOwner(familyId) ||
+              (
+                (!('ownerId' in familyData(familyId)) || familyData(familyId).ownerId != memberId) &&
+                (!('role' in resource.data) || resource.data.role != 'admin')
+              )
+            )
+          )
+        ));
+    }
+
+    // ==================== IDENTIFICADORES E INVITACIONES FAMILIARES ====================
+    match /family_public_ids/{publicId} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        request.resource.data.familyId is string &&
+        (
+          isAdmin(request.resource.data.familyId) ||
+          (
+            existsAfter(/databases/$(database)/documents/families/$(request.resource.data.familyId)) &&
+            getAfter(/databases/$(database)/documents/families/$(request.resource.data.familyId)).data.createdBy == request.auth.uid
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /family_invite_codes/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        request.resource.data.familyId is string &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        (
+          isAdmin(request.resource.data.familyId) ||
+          hasPerm(request.resource.data.familyId, 'familyManageInvites') ||
+          chatGroupPermEnabled(request.resource.data.familyId, 'allowMemberManageParticipants') ||
+          (
+            existsAfter(/databases/$(database)/documents/families/$(request.resource.data.familyId)/members/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/families/$(request.resource.data.familyId)/members/$(request.auth.uid)).data.role == 'admin'
+          )
+        );
+      allow update: if isSignedIn() && (
+        isAdmin(resource.data.familyId) ||
+        hasPerm(resource.data.familyId, 'familyManageInvites') ||
+        chatGroupPermEnabled(resource.data.familyId, 'allowMemberManageParticipants')
+      );
+      allow delete: if false;
+    }
+
+    match /family_invites/{inviteId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && (
+        isAdmin(resource.data.familyId) ||
+        hasPerm(resource.data.familyId, 'familyManageInvites') ||
+        chatGroupPermEnabled(resource.data.familyId, 'allowMemberManageParticipants')
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.familyId is string &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        (
+          isAdmin(request.resource.data.familyId) ||
+          hasPerm(request.resource.data.familyId, 'familyManageInvites') ||
+          chatGroupPermEnabled(request.resource.data.familyId, 'allowMemberManageParticipants') ||
+          (
+            existsAfter(/databases/$(database)/documents/families/$(request.resource.data.familyId)/members/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/families/$(request.resource.data.familyId)/members/$(request.auth.uid)).data.role == 'admin'
+          )
+        );
+      allow update: if isSignedIn() && (
+        isAdmin(resource.data.familyId) ||
+        hasPerm(resource.data.familyId, 'familyManageInvites') ||
+        chatGroupPermEnabled(resource.data.familyId, 'allowMemberManageParticipants') ||
+        (
+          request.resource.data.familyId == resource.data.familyId &&
+          request.resource.data.token == resource.data.token &&
+          request.resource.data.code == resource.data.code &&
+          request.resource.data.createdByUid == resource.data.createdByUid &&
+          resource.data.revoked == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'acceptedByUids', 'lastAcceptedByUid', 'lastAcceptedAt', 'status']) &&
+          request.resource.data.usedCount == resource.data.usedCount + 1 &&
+          request.resource.data.lastAcceptedByUid == request.auth.uid &&
+          existsAfter(/databases/$(database)/documents/families/$(resource.data.familyId)/members/$(request.auth.uid))
+        )
+      );
+      allow delete: if false;
+
+      match /acceptances/{acceptanceId} {
+        allow read: if isSignedIn() && (
+          request.auth.uid == resource.data.uid ||
+          isAdmin(get(/databases/$(database)/documents/family_invites/$(inviteId)).data.familyId)
+        );
+        allow create: if isSignedIn() &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.inviteId == inviteId;
+        allow update, delete: if false;
+      }
+    }
+
+    match /family_join_requests/{requestId} {
+      allow read: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isAdmin(resource.data.familyId) ||
+        chatGroupPermEnabled(resource.data.familyId, 'allowMemberManageParticipants')
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'PENDING';
+      allow update: if isSignedIn() &&
+        (
+          isAdmin(resource.data.familyId) ||
+          chatGroupPermEnabled(resource.data.familyId, 'allowMemberManageParticipants')
+        ) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.familyId == resource.data.familyId;
+      allow delete: if false;
+    }
+    // ==================== CITAS ====================
+    match /appointments/{appointmentId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (('familyId' in resource.data) && !isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'appointmentsView'))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        (!('familyId' in request.resource.data) || isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'appointmentsManage'));
+      allow update: if isSignedIn() && (
+        (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid &&
+          (!('familyId' in resource.data) || isPersonal(resource.data.familyId) || hasPerm(resource.data.familyId, 'appointmentsManage'))) ||
+        (('familyId' in resource.data) && !isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'appointmentsManage') &&
+          request.resource.data.userId == resource.data.userId)
+      );
+      // Las citas no se borran fisicamente desde la app.
+      allow delete: if false;
+    }
+
+    // ==================== NOMBRES DE USUARIO ====================
+    match /usernames/{username} {
+      // Solo el identificador publico, necesario para verificar disponibilidad.
+      allow read: if true;
+      allow create: if isSignedIn() &&
+        request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isSignedIn() &&
+        resource.data.uid == request.auth.uid;
+    }
+
+    // ==================== DOSIFICACION (FASE 2) ====================
+    match /administration_plans/{planId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (('familyId' in resource.data) && !isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'medView')) ||
+        (resource.data.treatmentId != "" &&
+          treatmentOwner(treatmentData(resource.data.treatmentId)))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        (!('familyId' in request.resource.data) || isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'medEditSchedulesAndDoses'));
+      allow update: if isSignedIn() && (
+        (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid &&
+          (!('familyId' in resource.data) || isPersonal(resource.data.familyId) || hasPerm(resource.data.familyId, 'medEditSchedulesAndDoses'))) ||
+        (('familyId' in resource.data) && !isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'medEditSchedulesAndDoses'))
+      );
+      allow delete: if false;
+    }
+
+    match /administration_logs/{logId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (('familyId' in resource.data) && !isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'medViewHistory')) ||
+        (resource.data.treatmentId != "" &&
+          treatmentOwner(treatmentData(resource.data.treatmentId)))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.recordedByUid == request.auth.uid &&
+        (!('familyId' in request.resource.data) || isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'medMarkTaken') || hasPerm(request.resource.data.familyId, 'medMarkNotTaken'));
+      allow update: if isSignedIn() && (
+        (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid &&
+          (!('familyId' in resource.data) || isPersonal(resource.data.familyId) || hasPerm(resource.data.familyId, 'medRevertAdministration'))) ||
+        (('familyId' in resource.data) && !isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'medRevertAdministration'))
+      );
+      // El historial de administraciones no se destruye fisicamente.
+      allow delete: if false;
     }
 
     // ==================== USUARIOS ====================
     match /users/{userId} {
       allow read: if isSignedIn();
-      allow create, update: if isOwner(userId);
+      allow create: if isOwner(userId);
+      // Un administrador puede actualizar familyId/familyIds de otro integrante al expulsar o aprobar ingreso.
+      allow update: if (
+        isOwner(userId) && (
+          !('firstAccessAt' in resource.data) ||
+          resource.data.firstAccessAt == 0 ||
+          request.resource.data.firstAccessAt == resource.data.firstAccessAt
+        )
+      ) || (
+        isSignedIn() &&
+        resource.data.familyId is string &&
+        resource.data.familyId != "" &&
+        isAdmin(resource.data.familyId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'familyIds'])
+      ) || (
+        isSignedIn() &&
+        request.resource.data.familyId is string &&
+        request.resource.data.familyId != "" &&
+        isAdmin(request.resource.data.familyId) &&
+        exists(/databases/$(database)/documents/families/$(request.resource.data.familyId)/members/$(userId)) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'familyIds'])
+      );
       allow delete: if isOwner(userId);
+
+      // Preferencias personales de multimedia del chat (Favoritos y Recientes por usuario)
+      match /chat_prefs/{prefDocId} {
+        allow read, create, update, delete: if isOwner(userId);
+      }
     }
 
     // ==================== TREATMENTS ====================
     match /treatments/{treatmentId} {
       allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+        (!isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'treatView')) ||
+        (isPersonal(resource.data.familyId) && treatmentOwner(resource.data)) ||
+        ownsPersonalTreatment(resource.data)
       );
       
       allow create: if isSignedIn() && (
         isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+        (hasPerm(request.resource.data.familyId, 'treatCreate') && hasPerm(request.resource.data.familyId, 'treatLinkToFamily'))
+      ) && (
+        request.resource.data.ownerId == "" ||
+        request.resource.data.ownerId == request.auth.uid
+      ) && (
+        request.resource.data.createdBy == "" ||
+        request.resource.data.createdBy == request.auth.uid
+      ) && (
+        !isPersonal(request.resource.data.familyId) ||
+        request.resource.data.userId == request.auth.uid
       );
       
-      allow update, delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId) ||
-        isOwner(resource.data.userId)
+      allow update: if isSignedIn() && (
+        (
+          (
+            (
+              isPersonal(resource.data.familyId) && treatmentOwner(resource.data) && (
+                !(resource.data.estado in ['Finalizado', 'Completado']) ||
+                (request.resource.data.estado == 'Activo' && request.resource.data.reopenedBy == request.auth.uid) ||
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedFromEstado', 'deletedAt', 'deletedBy'])
+              )
+            ) ||
+            (
+              !isPersonal(resource.data.familyId) &&
+              !(resource.data.estado in ['Finalizado', 'Completado']) &&
+              request.resource.data.familyId == resource.data.familyId &&
+              (
+                (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedFromEstado', 'deletedAt', 'deletedBy']) &&
+                  hasPerm(resource.data.familyId, 'treatDelete')) ||
+                (request.resource.data.estado in ['Finalizado', 'Suspendido', 'Activo'] &&
+                  request.resource.data.estado != resource.data.estado &&
+                  hasPerm(resource.data.familyId, 'treatFinalize')) ||
+                hasPerm(resource.data.familyId, 'treatEdit')
+              )
+            ) ||
+            (
+              !isPersonal(resource.data.familyId) &&
+              (resource.data.estado in ['Finalizado', 'Completado']) &&
+              (
+                (request.resource.data.estado == 'Activo' && hasPerm(resource.data.familyId, 'treatFinalize')) ||
+                (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedFromEstado', 'deletedAt', 'deletedBy']) &&
+                  hasPerm(resource.data.familyId, 'treatDelete'))
+              )
+            ) ||
+            (
+              !isPersonal(resource.data.familyId) &&
+              hasPerm(resource.data.familyId, 'treatRecordCompliance') &&
+              resource.data.estado == 'Activo' &&
+              (!('completionRecorded' in resource.data) || resource.data.completionRecorded == false) &&
+              request.resource.data.estado == 'Completado' &&
+              request.resource.data.completionRecorded == true &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'estado', 'fechaFin', 'finalizedAt', 'finalizedBy', 'finalizationReason',
+                'completedAt', 'completedDate', 'completedTime', 'completedByUid', 'completedByName',
+                'completionTotalSessions', 'completionCompletedSessions', 'completionPercentage',
+                'completionDurationText', 'completionRecorded'
+              ])
+            )
+          ) &&
+          (
+            !('ownerId' in resource.data) ||
+            request.resource.data.ownerId == resource.data.ownerId ||
+            request.resource.data.ownerId == ""
+          ) &&
+          (
+            !('createdBy' in resource.data) ||
+            request.resource.data.createdBy == resource.data.createdBy ||
+            request.resource.data.createdBy == ""
+          )
+        ) ||
+        (
+          // Vincular tratamiento personal a una familia donde tiene permiso treatLinkToFamily.
+          isPersonal(resource.data.familyId) &&
+          treatmentOwner(resource.data) &&
+          !isPersonal(request.resource.data.familyId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId']) &&
+          hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+        ) ||
+        (
+          // Aprobación formal por administrador de familia destino tras solicitud aprobada.
+          isPersonal(resource.data.familyId) &&
+          !isPersonal(request.resource.data.familyId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'approvedShareRequestId']) &&
+          request.resource.data.approvedShareRequestId is string &&
+          request.resource.data.approvedShareRequestId != "" &&
+          exists(/databases/$(database)/documents/treatment_share_requests/$(request.resource.data.approvedShareRequestId)) &&
+          get(/databases/$(database)/documents/treatment_share_requests/$(request.resource.data.approvedShareRequestId)).data.treatmentId == treatmentId &&
+          get(/databases/$(database)/documents/treatment_share_requests/$(request.resource.data.approvedShareRequestId)).data.targetFamilyId == request.resource.data.familyId &&
+          get(/databases/$(database)/documents/treatment_share_requests/$(request.resource.data.approvedShareRequestId)).data.status == 'APPROVED' &&
+          get(/databases/$(database)/documents/treatment_share_requests/$(request.resource.data.approvedShareRequestId)).data.requestedByUid == (
+            'ownerId' in resource.data && resource.data.ownerId != "" ? resource.data.ownerId : resource.data.userId
+          ) &&
+          (
+            isPrimaryFamilyAdmin(request.resource.data.familyId) ||
+            hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
+            hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
+            hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+          )
+        ) ||
+        (
+          treatmentOwner(resource.data) &&
+          onlyDetachFieldsChanged() &&
+          request.resource.data.familyId == "" &&
+          request.resource.data.ownerId == request.auth.uid &&
+          request.resource.data.userId == request.auth.uid &&
+          (
+            !('createdBy' in resource.data) ||
+            resource.data.createdBy == "" ||
+            request.resource.data.createdBy == resource.data.createdBy
+          )
+        ) ||
+        (
+          familyDeletionCleanup(resource.data.familyId) &&
+          onlyDetachFieldsChanged() &&
+          request.resource.data.familyId == ""
+        ) ||
+        (
+          isCuidador(resource.data.familyId) &&
+          onlyDetachFieldsChanged() &&
+          request.resource.data.familyId == ""
+        )
       );
+      
+      // Un tratamiento nunca se destruye fisicamente: se archiva y restaura.
+      allow delete: if false;
     }
 
     // ==================== MEDICATION LOG ====================
     match /medication_log/{logId} {
+      function memHasMedLogKey(mem, k, isWriterFallback) {
+        return ('permissions' in mem && mem.permissions is map && k in mem.permissions)
+          ? mem.permissions[k] == true
+          : isWriterFallback;
+      }
+
+      function memMedLogEval(mem, targetEstado, prevEstado) {
+        let isWriter = memRole(mem) in ['admin', 'cuidador'];
+        let canTaken = memHasMedLogKey(mem, 'medMarkTaken', isWriter);
+        let canNotTaken = memHasMedLogKey(mem, 'medMarkNotTaken', isWriter);
+        let canRevert = memHasMedLogKey(mem, 'medRevertAdministration', isWriter);
+        let canCreatePend = canTaken || canNotTaken || canRevert ||
+          memHasMedLogKey(mem, 'medCreate', isWriter) ||
+          memHasMedLogKey(mem, 'medEditSchedulesAndDoses', isWriter);
+        return !isMemberSuspended(mem) && (
+          (targetEstado == 'tomado' && prevEstado in ['pendiente', ''] && canTaken) ||
+          (targetEstado in ['olvidado', 'no_tomado'] && prevEstado in ['pendiente', ''] && canNotTaken) ||
+          ((prevEstado in ['tomado', 'olvidado', 'no_tomado'] || targetEstado == 'pendiente') && canRevert) ||
+          (targetEstado == 'pendiente' && prevEstado == '' && canCreatePend)
+        );
+      }
+
+      function canWriteMedLogState(fid, targetEstado, prevEstado) {
+        return isPersonal(fid) || (
+          exists(/databases/$(database)/documents/families/$(fid)) && (
+            famIsPrimaryData(familyData(fid)) ||
+            (memberExists(fid, request.auth.uid) &&
+              memMedLogEval(memberData(fid, request.auth.uid), targetEstado, prevEstado))
+          )
+        );
+      }
+
+      function medLogActivationMs() {
+        return 1798175780059;
+      }
+
+      function medLogHasValidSched(data) {
+        return ('scheduledAtMillis' in data) &&
+          data.scheduledAtMillis is int &&
+          data.scheduledAtMillis > 0;
+      }
+
+      function medLogSchedMs(data) {
+        return medLogHasValidSched(data) ? data.scheduledAtMillis : 0;
+      }
+
+      function medLogWithin24h(data) {
+        let s = medLogSchedMs(data);
+        return s > 0 && request.time.toMillis() < s + 86400000;
+      }
+
+      function medLogParseTwoDigits(s) {
+        return (s.size() == 2 && s[0] == '0') ? int(s[1]) : int(s);
+      }
+
+      function medLogMatchesFechaHoraInner(fecha, hora, schedMs) {
+        let dp = fecha.split('-');
+        let tp = hora.split(':');
+        let utcMs = timestamp.date(int(dp[0]), medLogParseTwoDigits(dp[1]), medLogParseTwoDigits(dp[2])).toMillis() +
+          medLogParseTwoDigits(tp[0]) * 3600000 +
+          medLogParseTwoDigits(tp[1]) * 60000;
+        // Rango mundial válido de husos horarios: UTC+14 (-50400000 ms) hasta UTC-12 (+43200000 ms).
+        return schedMs >= utcMs - 50400000 && schedMs <= utcMs + 43200000;
+      }
+
+      function medLogMatchesFechaHora(data) {
+        return medLogHasValidSched(data) &&
+          ('fecha' in data) && data.fecha is string &&
+          data.fecha.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          ('horaProgramada' in data) && data.horaProgramada is string &&
+          data.horaProgramada.matches('^([0-9]|[01][0-9]|2[0-3]):[0-5][0-9]$') &&
+          medLogMatchesFechaHoraInner(data.fecha, data.horaProgramada, data.scheduledAtMillis);
+      }
+
+      function medLogAutoCloseOk(res, req) {
+        let s = medLogSchedMs(res);
+        let famId = res.familyId;
+        let canClose = isPersonal(famId)
+          ? (
+              res.userId == request.auth.uid ||
+              (res.treatmentId != "" && treatmentOwner(treatmentData(res.treatmentId)))
+            )
+          : (
+              exists(/databases/$(database)/documents/families/$(famId)) && (
+                famIsPrimaryData(familyData(famId)) ||
+                (memberExists(famId, request.auth.uid) &&
+                  memMedLogEval(memberData(famId, request.auth.uid), 'pendiente', ''))
+              )
+            );
+        return s >= medLogActivationMs() &&
+          request.time.toMillis() >= s + 86400000 &&
+          res.estado == 'pendiente' &&
+          req.estado == 'olvidado' &&
+          req.missedSource == 'AUTO_24H' &&
+          req.razon in ['Automático: no se registró en 24 h', 'Automático: medicamento agotado'] &&
+          req.get('horaReal', null) == null &&
+          req.get('fueraDeHorario', false) == false &&
+          req.get('stockDeducted', 0) == 0 &&
+          req.diff(res).affectedKeys().hasOnly(['estado', 'razon', 'missedSource', 'autoClosedAtMillis', 'autoClosedBy', 'stockDeducted']) &&
+          canClose;
+      }
+
+      function medLogHasNonBlankText(val) {
+        return val is string && val.size() > 0 && val.size() <= 500 && val.matches('(?s).*\\S.*');
+      }
+
+      function medLogJustificationOk(res, req) {
+        let offSchedOk = req.get('estado', '') != 'tomado' ||
+          req.get('fueraDeHorario', false) != true ||
+          medLogHasNonBlankText(req.get('razon', ''));
+        let isDirectFlip = (res.estado == 'tomado' && req.get('estado', '') in ['olvidado', 'no_tomado', 'no tomado']) ||
+          (res.estado in ['olvidado', 'no_tomado', 'no tomado'] && req.get('estado', '') == 'tomado');
+        let isRevToPending = res.estado in ['tomado', 'olvidado', 'no_tomado', 'no tomado'] &&
+          req.get('estado', '') == 'pendiente';
+        let prevRevMs = ('lastReversalAtMillis' in res && res.lastReversalAtMillis is int) ? res.lastReversalAtMillis : 0;
+        let nextRevMs = ('lastReversalAtMillis' in req && req.lastReversalAtMillis is int) ? req.lastReversalAtMillis : 0;
+        let revOk = !isRevToPending || (
+          medLogHasNonBlankText(req.get('lastReversalReason', '')) &&
+          nextRevMs > 0 && nextRevMs != prevRevMs
+        );
+        return offSchedOk && !isDirectFlip && revOk;
+      }
+
+      function medLogInvLinkOk(res, req) {
+        let medId = res.get('medicationId', '');
+        let isTakeFromTreat = res.get('treatmentId', '') != '' &&
+          medId != '' &&
+          req.get('estado', '') == 'tomado' &&
+          res.get('estado', '') != 'tomado';
+        return !isTakeFromTreat ||
+          !treatmentMedicationDocExists(medId) ||
+          medicationTreatmentData(medId).get('inventoryItemId', '') == '' ||
+          req.get('inventoryItemId', '') == medicationTreatmentData(medId).get('inventoryItemId', '');
+      }
+
+
+
       allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+        (!isPersonal(resource.data.familyId) && (hasViewPerm(resource.data.familyId, 'medViewHistory') || hasViewPerm(resource.data.familyId, 'medView') || hasViewPerm(resource.data.familyId, 'treatView'))) ||
+        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+        (resource.data.treatmentId != "" && treatmentOwner(treatmentData(resource.data.treatmentId)))
       );
       
-      allow create, update: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+      allow create: if isSignedIn() &&
+        request.resource.data.get('estado', '') == 'pendiente' &&
+        request.resource.data.get('missedSource', '') != 'AUTO_24H' &&
+        medLogMatchesFechaHora(request.resource.data) && (
+        (
+          !isPersonal(request.resource.data.familyId) &&
+          canWriteMedLogState(request.resource.data.familyId, request.resource.data.estado, '')
+        ) ||
+        (
+          isPersonal(request.resource.data.familyId) && (
+            request.resource.data.userId == request.auth.uid ||
+            (request.resource.data.treatmentId != "" &&
+              treatmentOwner(treatmentData(request.resource.data.treatmentId)))
+          )
+        )
+      ) && (
+        request.resource.data.treatmentId == "" ||
+        treatmentIsActive(request.resource.data.treatmentId)
       );
-      allow delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isAdmin(resource.data.familyId)
+      allow update: if isSignedIn() && (
+        (
+          medLogWithin24h(resource.data) &&
+          medLogSchedMs(request.resource.data) == medLogSchedMs(resource.data) &&
+          request.resource.data.get('fecha', '') == resource.data.get('fecha', '') &&
+          request.resource.data.get('horaProgramada', '') == resource.data.get('horaProgramada', '') &&
+          request.resource.data.get('missedSource', '') != 'AUTO_24H' &&
+          medLogJustificationOk(resource.data, request.resource.data) &&
+          medLogInvLinkOk(resource.data, request.resource.data) && (
+            (
+              !isPersonal(request.resource.data.familyId) &&
+              request.resource.data.familyId == resource.data.familyId &&
+              canWriteMedLogState(request.resource.data.familyId, request.resource.data.estado, resource.data.estado)
+            ) ||
+            (
+              isPersonal(request.resource.data.familyId) &&
+              !(resource.data.estado == 'tomado' && request.resource.data.estado == 'tomado') &&
+              (
+                resource.data.userId == request.auth.uid ||
+                (resource.data.treatmentId != "" &&
+                  treatmentOwner(treatmentData(resource.data.treatmentId)))
+              ) && (
+                request.resource.data.userId == request.auth.uid ||
+                (request.resource.data.treatmentId != "" &&
+                  treatmentOwner(treatmentData(request.resource.data.treatmentId)))
+              )
+            )
+          ) && (
+            request.resource.data.treatmentId == "" ||
+            treatmentIsActive(request.resource.data.treatmentId)
+          )
+        ) ||
+        medLogAutoCloseOk(resource.data, request.resource.data) || (
+          familyDeletionCleanup(resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          treatmentUnlinkCleanup(resource.data.treatmentId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          isPersonal(resource.data.familyId) &&
+          !isPersonal(request.resource.data.familyId) &&
+          resource.data.get('estado', '') == 'pendiente' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId']) &&
+          resource.data.treatmentId != "" &&
+          treatmentExists(resource.data.treatmentId) &&
+          treatmentData(resource.data.treatmentId).familyId == request.resource.data.familyId &&
+          (
+            isPrimaryFamilyAdmin(request.resource.data.familyId) ||
+            hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
+            hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
+            hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+          )
+        )
       );
+      allow delete: if isSignedIn() &&
+        resource.data.get('estado', '') == 'pendiente' &&
+        medLogHasValidSched(resource.data) &&
+        resource.data.scheduledAtMillis > request.time.toMillis() && (
+          (!isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'medDelete')) ||
+          (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+          (isPersonal(resource.data.familyId) && resource.data.treatmentId != "" &&
+            treatmentOwner(treatmentData(resource.data.treatmentId)))
+        );
     }
 
     // ==================== MEDICATIONS ====================
     match /medications/{medicationId} {
+      function medStockWriteRequiresFreshTimestamp(res, req) {
+        let stockChanged = req.get('stockCantidad', 0) != res.get('stockCantidad', 0);
+        let prevUpd = ('updatedAt' in res && res.updatedAt is int) ? res.updatedAt : 0;
+        let nextUpd = ('updatedAt' in req && req.updatedAt is int) ? req.updatedAt : 0;
+        return !stockChanged || (nextUpd > 0 && nextUpd != prevUpd);
+      }
+
       allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        hasMedStockViewPerm(resource.data.familyId)
       );
       allow create: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+        (isPersonal(request.resource.data.familyId) && isOwner(request.resource.data.userId)) ||
+        hasStockCreatePerm(request.resource.data.familyId)
+      ) &&
+        (!('stockCantidad' in request.resource.data) || request.resource.data.stockCantidad >= 0) && (
+          !treatmentMedicationDocExists(medicationId) ||
+          medicationTreatmentData(medicationId).get('inventoryItemId', '') == '' ||
+          ('updatedAt' in request.resource.data && request.resource.data.updatedAt is int && request.resource.data.updatedAt > 0)
+        );
+      allow update: if isSignedIn() &&
+        (!('stockCantidad' in request.resource.data) || request.resource.data.stockCantidad >= 0) &&
+        medStockWriteRequiresFreshTimestamp(resource.data, request.resource.data) &&
+        !(resource.data.get('activo', true) == true &&
+          request.resource.data.get('activo', true) == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasAny(['deletedAt', 'deletedBy'])) && (
+        (
+          isPersonal(resource.data.familyId) &&
+          isOwner(resource.data.userId) &&
+          request.resource.data.familyId == resource.data.familyId &&
+          (!('userId' in request.resource.data) || request.resource.data.userId == resource.data.userId)
+        ) ||
+        (
+          !isPersonal(resource.data.familyId) &&
+          request.resource.data.familyId == resource.data.familyId &&
+          hasMedUpdatePerm(
+            resource.data.familyId,
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockCantidad', 'stockDisponible', 'updatedAt']),
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activo', 'deletedAt', 'deletedBy', 'stockCantidad', 'stockDisponible', 'updatedAt'])
+          )
+        )
       );
-      allow update, delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isCuidador(resource.data.familyId)
+      allow delete: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        (!isPersonal(resource.data.familyId) && (
+          hasPerm(resource.data.familyId, 'medDelete') ||
+          hasPerm(resource.data.familyId, 'stockDeleteProduct')
+        ))
       );
     }
 
     // ==================== MEDICATION SCHEDULE ====================
     match /medication_schedule/{scheduleId} {
       allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+        (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId)) ||
+        hasMedStockViewPerm(resource.data.familyId)
       );
       allow create: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+        hasPerm(request.resource.data.familyId, 'medEditSchedulesAndDoses') ||
+        hasPerm(request.resource.data.familyId, 'medScheduleReminders') ||
+        hasPerm(request.resource.data.familyId, 'medCreate') ||
+        (isPersonal(request.resource.data.familyId) && ownsMedicationTreatment(request.resource.data.medicationId))
+      ) && medicationTreatmentIsActive(request.resource.data.medicationId);
+      allow update: if isSignedIn() && (
+        (
+          (
+            hasPerm(resource.data.familyId, 'medEditSchedulesAndDoses') ||
+            hasPerm(resource.data.familyId, 'medScheduleReminders') ||
+            (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId))
+          ) &&
+          medicationTreatmentIsActive(resource.data.medicationId)
+        ) || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedByMedication', 'deletedAt', 'deletedBy']) && (
+            hasStockArchivePerm(resource.data.familyId) ||
+            (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId))
+          )
+        ) || (
+          familyDeletionCleanup(resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          (treatmentMedicationDocExists(resource.data.medicationId) &&
+            treatmentUnlinkCleanup(medicationTreatmentData(resource.data.medicationId).treatmentId)) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          treatmentMedicationDocExists(resource.data.medicationId) &&
+          privateTreatmentRecordsCleanup(
+            medicationTreatmentData(resource.data.medicationId).treatmentId,
+            resource.data.familyId
+          ) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          isPersonal(resource.data.familyId) &&
+          !isPersonal(request.resource.data.familyId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId']) &&
+          treatmentMedicationDocExists(resource.data.medicationId) &&
+          medicationTreatmentData(resource.data.medicationId).treatmentId != "" &&
+          treatmentExists(medicationTreatmentData(resource.data.medicationId).treatmentId) &&
+          treatmentData(medicationTreatmentData(resource.data.medicationId).treatmentId).familyId == request.resource.data.familyId &&
+          (
+            isPrimaryFamilyAdmin(request.resource.data.familyId) ||
+            hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
+            hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
+            hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+          )
+        )
       );
-      allow update, delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isCuidador(resource.data.familyId)
+      allow delete: if isSignedIn() && (
+        hasPerm(resource.data.familyId, 'medEditSchedulesAndDoses') ||
+        hasPerm(resource.data.familyId, 'medDelete') ||
+        (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId))
       );
     }
 
     // ==================== PATIENTS ====================
     match /patients/{patientId} {
+      function patientResponsible() {
+        return isSignedIn() && ('userId' in resource.data) &&
+          resource.data.userId is string &&
+          resource.data.userId != "" &&
+          resource.data.userId == request.auth.uid;
+      }
+      function patientCreatesAsOwner() {
+        return isSignedIn() && ('userId' in request.resource.data) &&
+          request.resource.data.userId is string &&
+          request.resource.data.userId != "" &&
+          request.resource.data.userId == request.auth.uid;
+      }
       allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+        (isPersonal(resource.data.familyId) && patientResponsible()) ||
+        (!isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'patientsView'))
       );
       allow create: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+        (isPersonal(request.resource.data.familyId) && patientCreatesAsOwner()) ||
+        (!isPersonal(request.resource.data.familyId) && hasPerm(request.resource.data.familyId, 'patientsManage'))
       );
-      allow update, delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isCuidador(resource.data.familyId)
+      allow update: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) &&
+          patientResponsible() &&
+          isPersonal(request.resource.data.familyId) &&
+          request.resource.data.userId == resource.data.userId) ||
+        (!isPersonal(resource.data.familyId) &&
+          request.resource.data.familyId == resource.data.familyId &&
+          hasPerm(resource.data.familyId, 'patientsManage'))
+      );
+      allow delete: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && patientResponsible()) ||
+        (!isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'patientsManage'))
       );
     }
 
     // ==================== TREATMENT MEDICATIONS ====================
     match /treatment_medications/{treatmentMedicationId} {
+      function ownsTmResource(data) {
+        return ('userId' in data && data.userId == request.auth.uid) ||
+          ownsTreatmentId(data.treatmentId);
+      }
+
+      function tmInvMatchesScope(invId, fid, ownerUid) {
+        return invId is string && invId != '' &&
+          exists(/databases/$(database)/documents/medications/$(invId)) &&
+          get(/databases/$(database)/documents/medications/$(invId)).data.familyId == fid &&
+          get(/databases/$(database)/documents/medications/$(invId)).data.get('activo', true) == true &&
+          (!isPersonal(fid) || get(/databases/$(database)/documents/medications/$(invId)).data.userId == ownerUid);
+      }
+
       allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+        (isPersonal(resource.data.familyId) && ownsTmResource(resource.data)) ||
+        hasMedStockViewPerm(resource.data.familyId)
       );
-      allow create, update: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+      allow create: if isSignedIn() && (
+        hasStockCreatePerm(request.resource.data.familyId) ||
+        (isPersonal(request.resource.data.familyId) && ownsTmResource(request.resource.data))
+      ) && (
+        request.resource.data.treatmentId == "" ||
+        treatmentAllowsConfigEdits(request.resource.data.treatmentId)
+      ) && (
+        !('inventoryItemId' in request.resource.data) ||
+        request.resource.data.inventoryItemId == "" ||
+        tmInvMatchesScope(request.resource.data.inventoryItemId, request.resource.data.familyId, request.auth.uid)
+      );
+      allow update: if isSignedIn() && (
+        (
+          request.resource.data.familyId == resource.data.familyId &&
+          request.resource.data.treatmentId == resource.data.treatmentId &&
+          (
+            !('inventoryItemId' in resource.data) ||
+            resource.data.inventoryItemId == "" ||
+            request.resource.data.get('inventoryItemId', '') == resource.data.inventoryItemId
+          ) &&
+          (
+            request.resource.data.get('inventoryItemId', '') == '' ||
+            request.resource.data.get('inventoryItemId', '') == resource.data.get('inventoryItemId', '') ||
+            tmInvMatchesScope(request.resource.data.get('inventoryItemId', ''), request.resource.data.familyId, request.auth.uid)
+          ) &&
+          (
+            !('inventoryItemId' in resource.data) ||
+            resource.data.inventoryItemId == "" ||
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['stockActual', 'stockInicial'])
+          ) &&
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockActual']) ||
+            request.resource.data.treatmentId == "" ||
+            treatmentAllowsConfigEdits(request.resource.data.treatmentId)
+          ) &&
+          (
+            hasTmUpdatePerm(
+              resource.data.familyId,
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockActual']),
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedByTreatment', 'deletedAt', 'deletedBy'])
+            ) ||
+            (isPersonal(resource.data.familyId) && ownsTmResource(resource.data))
+          )
+        ) || (
+          isPersonal(resource.data.familyId) &&
+          !isPersonal(request.resource.data.familyId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'inventoryItemId', 'approvedShareRequestId']) &&
+          (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedShareRequestId']) ||
+            (
+              resource.data.treatmentId != "" &&
+              treatmentExists(resource.data.treatmentId) &&
+              request.resource.data.approvedShareRequestId == treatmentData(resource.data.treatmentId).get('approvedShareRequestId', '')
+            )
+          ) &&
+          (
+            (
+              resource.data.get('archived', false) == true &&
+              request.resource.data.get('inventoryItemId', '') == resource.data.get('inventoryItemId', '')
+            ) ||
+            (
+              resource.data.get('archived', false) != true &&
+              tmInvMatchesScope(request.resource.data.get('inventoryItemId', ''), request.resource.data.familyId, request.auth.uid)
+            )
+          ) &&
+          (
+            (ownsTmResource(resource.data) && hasPerm(request.resource.data.familyId, 'treatLinkToFamily')) ||
+            (
+              resource.data.treatmentId != "" &&
+              treatmentExists(resource.data.treatmentId) &&
+              treatmentData(resource.data.treatmentId).familyId == request.resource.data.familyId &&
+              (
+                isPrimaryFamilyAdmin(request.resource.data.familyId) ||
+                hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
+                hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
+                hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+              )
+            )
+          )
+        ) || (
+          familyDeletionCleanup(resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          treatmentUnlinkCleanup(resource.data.treatmentId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        )
       );
       allow delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isCuidador(resource.data.familyId)
+        hasStockArchivePerm(resource.data.familyId) ||
+        (isPersonal(resource.data.familyId) && ownsTmResource(resource.data))
+      ) && (
+        resource.data.treatmentId == "" ||
+        treatmentAllowsConfigEdits(resource.data.treatmentId)
       );
+    }
+
+    // ==================== MEDICAL SUPPLIES (MVP FASE 1) ====================
+    function supApproxEq(a, b) {
+      return (a - b) >= -0.0001 && (a - b) <= 0.0001;
+    }
+
+    function supIsPrimary(fid) {
+      return famIsOwnerData(familyData(fid));
+    }
+
+    function supNotSusp(mem) {
+      let until = mem.get('suspendedUntil', 0);
+      return mem.get('permissionsSuspended', false) != true ||
+        (until is number && until > 0 && request.time.toMillis() >= until);
+    }
+
+    function supPerm(mem, key, fallback) {
+      let perms = mem.get('permissions', {});
+      return perms is map && key in perms ? perms[key] == true : fallback;
+    }
+
+    // mode: 'V' view | 'C' create | 'E' edit metadata | 'D' archive | 'INC' increase | 'DEC' decrease | 'ADM' admin
+    function supMemOk(mem, mode) {
+      let r = mem.get('role', '');
+      let staff = r == 'admin' || r == 'cuidador';
+      return supNotSusp(mem) && (
+        mode == 'V' ? supPerm(mem, 'stockView', true) :
+        mode == 'C' ? supPerm(mem, 'stockCreateProduct', staff) :
+        mode == 'E' ? supPerm(mem, 'stockEditProduct', staff) :
+        mode == 'D' ? supPerm(mem, 'stockDeleteProduct', r == 'admin') :
+        mode == 'INC' ? (supPerm(mem, 'stockIncrease', staff) || supPerm(mem, 'stockRegisterIn', staff) || supPerm(mem, 'stockAdjustQuantities', staff)) :
+        mode == 'DEC' ? (supPerm(mem, 'stockDecrease', staff) || supPerm(mem, 'stockRegisterOut', staff) || supPerm(mem, 'stockAdjustQuantities', staff)) :
+        r == 'admin'
+      );
+    }
+
+    function supFamOk(fid, mode) {
+      return !isPersonal(fid) &&
+        exists(/databases/$(database)/documents/families/$(fid)) && (
+          (mode == 'V' && supIsPrimary(fid)) ||
+          (familyData(fid).get('deleted', false) != true && (
+            supIsPrimary(fid) || (
+              exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+              supMemOk(memberData(fid, request.auth.uid), mode)
+            )
+          ))
+        );
+    }
+
+    function supUndoTimeOk(orig) {
+      return ('createdAtServer' in orig && orig.createdAtServer is timestamp)
+        ? (request.time.toMillis() - orig.createdAtServer.toMillis() < 86400000)
+        : (orig.get('timestampMillis', 0) is number &&
+            orig.get('timestampMillis', 0) > 0 &&
+            request.time.toMillis() - orig.get('timestampMillis', 0) < 86400000 &&
+            orig.get('timestampMillis', 0) <= request.time.toMillis() + 300000);
+    }
+
+    function supUndoMemOk(mem, origUid) {
+      let r = mem.get('role', '');
+      let staff = r == 'admin' || r == 'cuidador';
+      return supNotSusp(mem) && (
+        r == 'admin' ||
+        (origUid == request.auth.uid && (
+          supPerm(mem, 'stockDecrease', staff) ||
+          supPerm(mem, 'stockRegisterOut', staff) ||
+          supPerm(mem, 'stockIncrease', staff) ||
+          supPerm(mem, 'stockRegisterIn', staff) ||
+          supPerm(mem, 'stockAdjustQuantities', staff)
+        ))
+      );
+    }
+
+    function supUndoAuthorized(orig) {
+      let fid = orig.get('familyId', '');
+      return isPersonal(fid)
+        ? orig.userId == request.auth.uid
+        : (!isPersonal(fid) &&
+            exists(/databases/$(database)/documents/families/$(fid)) &&
+            familyData(fid).get('deleted', false) != true && (
+              supIsPrimary(fid) || (
+                exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+                supUndoMemOk(memberData(fid, request.auth.uid), orig.userId)
+              )
+            ));
+    }
+
+    function supUndoOrigOk(supplyId, origId, orig, mov, prevStock, nextStock, famId) {
+      let qty = orig.cantidadModificada;
+      return orig.get('itemType', '') == 'SUPPLY' &&
+        orig.get('supplyId', '') == supplyId &&
+        orig.get('familyId', '') == famId &&
+        orig.get('accion', '') == 'uso_insumo' &&
+        orig.get('undone', false) == false &&
+        getAfter(/databases/$(database)/documents/stock_movements/$(origId)).data.get('undone', false) == true &&
+        qty is number && qty > 0 &&
+        mov.cantidadModificada == qty &&
+        supApproxEq(nextStock - prevStock, qty);
+    }
+
+    function supUndoMovOk(supplyId, movId, mov, prevStock, nextStock, famId) {
+      let origId = mov.get('revertsMovementId', '');
+      return origId is string && origId != '' &&
+        movId == 'undo_' + origId &&
+        exists(/databases/$(database)/documents/stock_movements/$(origId)) &&
+        supUndoOrigOk(supplyId, origId, get(/databases/$(database)/documents/stock_movements/$(origId)).data, mov, prevStock, nextStock, famId);
+    }
+
+    function supCreateMovOk(supplyId, stock, famId, movId) {
+      return movId is string && movId != '' &&
+        !exists(/databases/$(database)/documents/stock_movements/$(movId)) &&
+        existsAfter(/databases/$(database)/documents/stock_movements/$(movId)) &&
+        supCreateMovDataOk(supplyId, stock, famId, getAfter(/databases/$(database)/documents/stock_movements/$(movId)).data);
+    }
+
+    function supCreateMovDataOk(supplyId, stock, famId, mov) {
+      return mov.get('itemType', '') == 'SUPPLY' &&
+        mov.get('supplyId', '') == supplyId &&
+        mov.get('familyId', '') == famId &&
+        mov.userId == request.auth.uid &&
+        mov.tipoMovimiento == 'ENTRADA' &&
+        mov.accion == 'alta_insumo' &&
+        mov.stockBefore == 0 &&
+        mov.stockAfter == stock &&
+        supApproxEq(mov.cantidadModificada, stock) &&
+        mov.get('revertsMovementId', '') == '';
+    }
+
+    function supMovAfterOk(supplyId, prevStock, nextStock, famId, movId, mov) {
+      let acc = mov.accion;
+      let common = mov.get('itemType', '') == 'SUPPLY' &&
+        mov.get('supplyId', '') == supplyId &&
+        mov.get('familyId', '') == famId &&
+        mov.userId == request.auth.uid &&
+        mov.stockBefore == prevStock &&
+        mov.stockAfter == nextStock &&
+        mov.cantidadModificada is number && mov.cantidadModificada > 0;
+      return common && (
+        acc == 'uso_insumo'
+          ? (nextStock < prevStock &&
+              mov.tipoMovimiento == 'SALIDA' &&
+              mov.get('revertsMovementId', '') == '' &&
+              supApproxEq(prevStock - nextStock, mov.cantidadModificada) &&
+              (isPersonal(famId) || supFamOk(famId, 'DEC')))
+          : acc == 'reposicion_insumo'
+            ? (nextStock > prevStock &&
+                mov.tipoMovimiento == 'ENTRADA' &&
+                mov.get('revertsMovementId', '') == '' &&
+                supApproxEq(nextStock - prevStock, mov.cantidadModificada) &&
+                (isPersonal(famId) || supFamOk(famId, 'INC')))
+            : (acc == 'reversion_uso' &&
+                nextStock > prevStock &&
+                mov.tipoMovimiento == 'ENTRADA' &&
+                supUndoMovOk(supplyId, movId, mov, prevStock, nextStock, famId))
+      );
+    }
+
+    function supStockUpdateOk(supplyId, prevStock, nextStock, famId, movId, oldMovId) {
+      return nextStock is number && nextStock >= 0 &&
+        nextStock != prevStock &&
+        movId is string && movId != '' && movId != oldMovId &&
+        !exists(/databases/$(database)/documents/stock_movements/$(movId)) &&
+        existsAfter(/databases/$(database)/documents/stock_movements/$(movId)) &&
+        supMovAfterOk(supplyId, prevStock, nextStock, famId, movId, getAfter(/databases/$(database)/documents/stock_movements/$(movId)).data);
+    }
+
+    function supValidDraftFields(data) {
+      return data.nombre is string && data.nombre.size() > 0 && data.nombre.size() <= 120 &&
+        data.get('descripcion', '') is string && data.get('descripcion', '').size() <= 300 &&
+        data.category in ['PROTECCION', 'CURACION', 'INYECCION', 'ANTISEPTICO', 'HIGIENE', 'OTRO'] &&
+        data.purchaseUnit is string && data.purchaseUnit.size() > 0 && data.purchaseUnit.size() <= 32 &&
+        data.inventoryUnit is string && data.inventoryUnit.size() > 0 && data.inventoryUnit.size() <= 32 &&
+        data.unitsPerPurchase is number && data.unitsPerPurchase > 0 && data.unitsPerPurchase <= 100000 &&
+        data.stockMinimo is number && data.stockMinimo >= 0 && data.stockMinimo <= 10000000 &&
+        data.quantityPerUse is number && data.quantityPerUse > 0 && data.quantityPerUse <= 100000 &&
+        data.get('expiryDate', '') is string && data.get('expiryDate', '').size() <= 10 &&
+        data.get('lotNumber', '') is string && data.get('lotNumber', '').size() <= 60 &&
+        data.get('storageLocation', '') is string && data.get('storageLocation', '').size() <= 80;
+    }
+
+    match /medical_supplies/{supplyId} {
+      allow read: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        supFamOk(resource.data.familyId, 'V')
+      );
+
+      allow create: if isSignedIn() &&
+        request.resource.data.supplyId == supplyId &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.familyId is string &&
+        request.resource.data.archived == false &&
+        request.resource.data.get('deletedAt', null) == null &&
+        supValidDraftFields(request.resource.data) &&
+        request.resource.data.stockActual is number &&
+        request.resource.data.stockActual >= 0 &&
+        request.resource.data.stockActual <= 10000000 &&
+        (isPersonal(request.resource.data.familyId) || supFamOk(request.resource.data.familyId, 'C')) &&
+        (request.resource.data.stockActual == 0
+          ? request.resource.data.get('lastMovementId', '') == ''
+          : supCreateMovOk(supplyId, request.resource.data.stockActual, request.resource.data.familyId, request.resource.data.get('lastMovementId', '')));
+
+      allow update: if isSignedIn() &&
+        request.resource.data.supplyId == resource.data.supplyId &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.familyId == resource.data.familyId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockActual', 'lastMovementId', 'updatedAt'])
+            ? (resource.data.get('archived', false) != true &&
+                resource.data.get('deletedAt', null) == null &&
+                (isPersonal(resource.data.familyId) ? isOwner(resource.data.userId) : true) &&
+                supStockUpdateOk(
+                  supplyId,
+                  resource.data.stockActual,
+                  request.resource.data.stockActual,
+                  resource.data.familyId,
+                  request.resource.data.get('lastMovementId', ''),
+                  resource.data.get('lastMovementId', '')
+                ))
+            : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'deletedAt', 'deletedBy', 'updatedAt'])
+              ? (isPersonal(resource.data.familyId) ? isOwner(resource.data.userId) : supFamOk(resource.data.familyId, 'D'))
+              : (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stockActual', 'lastMovementId', 'archived', 'deletedAt', 'deletedBy']) &&
+                  supValidDraftFields(request.resource.data) &&
+                  (isPersonal(resource.data.familyId) ? isOwner(resource.data.userId) : supFamOk(resource.data.familyId, 'E')))
+        );
+
+      allow delete: if false;
     }
 
     // ==================== STOCK MOVEMENTS ====================
     match /stock_movements/{stockMovementId} {
-      allow read: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isMember(resource.data.familyId)
+      function ownsPersonalStockMovement(data) {
+        return isPersonal(data.familyId) && (
+          ('userId' in data && data.userId == request.auth.uid) ||
+          ownsTreatmentId(data.treatmentId) ||
+          (data.treatmentId == "" && ownsPersonalMedicationDoc(data.medicationId))
+        );
+      }
+
+      // Full validation of accion, tipoMovimiento, quantities, directional permissions,
+      // and undo invariants is enforced atomically by medical_supplies create/update
+      // (which must set lastMovementId == movId in the same transaction via getAfter).
+      function supMovCreateBodyOk(movId, data, sid, famId, supAfter) {
+        let acc = data.accion;
+        let isUndoId = movId.size() > 5 && movId[0:5] == 'undo_';
+        return supAfter.lastMovementId == movId &&
+          supAfter.familyId == famId &&
+          supAfter.stockActual == data.stockAfter &&
+          acc in ['alta_insumo', 'uso_insumo', 'reposicion_insumo', 'reversion_uso'] && (
+            acc == 'alta_insumo'
+              ? (!isUndoId && !exists(/databases/$(database)/documents/medical_supplies/$(sid)))
+              : acc == 'reversion_uso'
+                ? (isUndoId &&
+                    data.get('revertsMovementId', '') == movId[5:movId.size()] &&
+                    exists(/databases/$(database)/documents/medical_supplies/$(sid)))
+                : (!isUndoId && exists(/databases/$(database)/documents/medical_supplies/$(sid)))
+          );
+      }
+
+      function supMovementCreateOk(movId, data) {
+        let sid = data.get('supplyId', '');
+        let famId = data.get('familyId', '');
+        let qty = data.get('cantidadModificada', 0);
+        return sid is string && sid != '' &&
+          qty is number && qty > 0 &&
+          data.get('createdAtServer', null) == request.time &&
+          existsAfter(/databases/$(database)/documents/medical_supplies/$(sid)) &&
+          supMovCreateBodyOk(movId, data, sid, famId, getAfter(/databases/$(database)/documents/medical_supplies/$(sid)).data);
+      }
+
+      function supUndoDocMatches(undoData, movId) {
+        return undoData.get('itemType', '') == 'SUPPLY' &&
+          undoData.get('accion', '') == 'reversion_uso' &&
+          undoData.get('revertsMovementId', '') == movId;
+      }
+
+      function supMovementUndoMarkOk(movId, res, req) {
+        let undoId = 'undo_' + movId;
+        return res.get('itemType', '') == 'SUPPLY' &&
+          res.get('accion', '') == 'uso_insumo' &&
+          res.get('undone', false) == false &&
+          req.undone == true &&
+          req.undoneByUid == request.auth.uid &&
+          req.diff(res).affectedKeys().hasOnly(['undone', 'undoneAt', 'undoneByUid', 'undoneByName']) &&
+          !exists(/databases/$(database)/documents/stock_movements/$(undoId)) &&
+          existsAfter(/databases/$(database)/documents/stock_movements/$(undoId)) &&
+          supUndoDocMatches(getAfter(/databases/$(database)/documents/stock_movements/$(undoId)).data, movId) &&
+          supUndoTimeOk(res) &&
+          supUndoAuthorized(res);
+      }
+
+      function canReadStockMovData(data) {
+        return data.get('itemType', '') == 'SUPPLY'
+          ? (ownsPersonalStockMovement(data) ||
+              (!isPersonal(data.get('familyId', '')) && supFamOk(data.get('familyId', ''), 'V')))
+          : (hasStockMovementReadPerm(data.familyId) ||
+              ownsPersonalStockMovement(data));
+      }
+
+      function canProbeUndoDoc(movId) {
+        return movId.size() > 5 &&
+          movId[0:5] == 'undo_' &&
+          exists(/databases/$(database)/documents/stock_movements/$(movId[5:movId.size()])) &&
+          canReadStockMovData(get(/databases/$(database)/documents/stock_movements/$(movId[5:movId.size()])).data);
+      }
+
+      allow get: if isSignedIn() && (
+        (resource != null && canReadStockMovData(resource.data)) ||
+        (resource == null && canProbeUndoDoc(stockMovementId))
       );
-      allow create, update: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        isCuidador(request.resource.data.familyId)
+      allow list: if isSignedIn() && (
+        hasStockMovementReadPerm(resource.data.familyId) ||
+        ownsPersonalStockMovement(resource.data)
       );
-      allow delete: if isSignedIn() && (
-        isPersonal(resource.data.familyId) ||
-        isAdmin(resource.data.familyId)
+      allow create: if isSignedIn() &&
+        request.resource.data.movementId == stockMovementId &&
+        request.resource.data.userId == request.auth.uid && (
+          request.resource.data.get('itemType', 'MEDICATION') == 'SUPPLY'
+            ? supMovementCreateOk(stockMovementId, request.resource.data)
+            : ((
+                hasStockQtyWritePerm(request.resource.data.familyId) ||
+                hasStockCreatePerm(request.resource.data.familyId) ||
+                hasStockArchivePerm(request.resource.data.familyId) ||
+                hasPerm(request.resource.data.familyId, 'medMarkNotTaken') ||
+                ownsPersonalStockMovement(request.resource.data)
+              ) && (
+                request.resource.data.treatmentId == "" ||
+                treatmentExists(request.resource.data.treatmentId)
+              ))
+        );
+      allow update: if isSignedIn() && (
+        supMovementUndoMarkOk(stockMovementId, resource.data, request.resource.data) ||
+        (
+          familyDeletionCleanup(resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          treatmentUnlinkCleanup(resource.data.treatmentId) &&
+          onlyFamilyFieldChanged()
+        ) || (
+          privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId) &&
+          onlyFamilyFieldChanged()
+        )
       );
+      allow delete: if false;
     }
 
     // ==================== NOTIFICATIONS ====================
     match /notifications/{notificationId} {
-      // Personal: only owner can read; Family: any member
+      // Personal: recipient owner can read; Family: any member or recipient owner
       allow read: if isSignedIn() && (
-        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        isOwner(resource.data.userId) ||
         (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
       );
-      // Personal: any auth user; Family: cuidador+
+      // Personal: only self-addressed owner; Family: any authorized caregiver/active participant
       allow create: if isSignedIn() && (
-        isPersonal(request.resource.data.familyId) ||
-        (!isPersonal(request.resource.data.familyId) && isCuidador(request.resource.data.familyId))
+        (isPersonal(request.resource.data.familyId) && isOwner(request.resource.data.userId)) ||
+        hasNotificationCreatePerm(request.resource.data.familyId)
       );
-      // Mark as read: any family member; owner for personal
+      // Mark as read or delete: any family member or notification recipient owner
       allow update: if isSignedIn() && (
-        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        isOwner(resource.data.userId) ||
         (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
       );
-      // Delete: any family member; owner for personal
       allow delete: if isSignedIn() && (
-        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        isOwner(resource.data.userId) ||
         (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
       );
     }
@@ -196,10 +1910,1215 @@ service cloud.firestore {
       allow read, create, update: if isSignedIn();
     }
 
-    // Catch-all: deny writes to unspecified collections
+    // ==================== DIRECTORIO MEDICO ====================
+    match /directory_doctors/{docId} {
+      function validDoctor(data) {
+        return data.keys().hasAll(['doctorId','userId','fullName','primaryPhone','primaryPhoneNormalized','email','specialty']) &&
+          data.doctorId == docId &&
+          data.userId is string && data.userId.size() > 0 &&
+          data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+          data.primaryPhone is string && data.primaryPhone.size() >= 7 && data.primaryPhone.size() <= 20 &&
+          data.primaryPhoneNormalized is string && data.primaryPhoneNormalized.size() >= 7 && data.primaryPhoneNormalized.size() <= 16 &&
+          data.email is string && data.email.size() <= 150 &&
+          data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 120 &&
+          (!('subspecialty' in data) || (data.subspecialty is string && data.subspecialty.size() <= 100)) &&
+          (!('residenceAddress' in data) || (data.residenceAddress is string && data.residenceAddress.size() <= 200)) &&
+          (!('professionalAddress' in data) || (data.professionalAddress is string && data.professionalAddress.size() <= 250)) &&
+          (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 120)) &&
+          (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 120)) &&
+          (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 120)) &&
+          (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+          (!('additionalPhones' in data) || (data.additionalPhones is list && data.additionalPhones.size() <= 5)) &&
+          (!('workplaces' in data) || (data.workplaces is list && data.workplaces.size() <= 20)) &&
+          (!('workplaceFacilityIds' in data) || (data.workplaceFacilityIds is list && data.workplaceFacilityIds.size() <= 20)) &&
+          (!('isFavorite' in data) || data.isFavorite is bool);
+      }
+      allow read: if isSignedIn() && isOwner(resource.data.userId);
+      allow create: if isSignedIn() && isOwner(request.resource.data.userId) && validDoctor(request.resource.data);
+      allow update: if isSignedIn() && isOwner(resource.data.userId) && isOwner(request.resource.data.userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.doctorId == resource.data.doctorId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && validDoctor(request.resource.data);
+      allow delete: if isSignedIn() && isOwner(resource.data.userId);
+    }
+
+    match /directory_pharmacies/{docId} {
+      function validPharmacy(data) {
+        return data.keys().hasAll(['pharmacyId','userId','commercialName','primaryPhone','primaryPhoneNormalized','address']) &&
+          data.pharmacyId == docId &&
+          data.userId is string && data.userId.size() > 0 &&
+          data.commercialName is string && data.commercialName.size() >= 2 && data.commercialName.size() <= 120 &&
+          (!('legalName' in data) || (data.legalName is string && data.legalName.size() <= 150)) &&
+          data.primaryPhone is string && data.primaryPhone.size() >= 7 && data.primaryPhone.size() <= 20 &&
+          data.primaryPhoneNormalized is string && data.primaryPhoneNormalized.size() >= 7 && data.primaryPhoneNormalized.size() <= 16 &&
+          data.address is string && data.address.size() >= 3 && data.address.size() <= 250 &&
+          (!('locality' in data) || (data.locality is string && data.locality.size() <= 120)) &&
+          (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+          (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 120)) &&
+          (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 120)) &&
+          (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 120)) &&
+          (!('website' in data) || (data.website is string && data.website.size() <= 300)) &&
+          (!('mapsUrl' in data) || (data.mapsUrl is string && data.mapsUrl.size() <= 500)) &&
+          (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+          (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+          (!('schedule' in data) || (data.schedule is string && data.schedule.size() <= 200)) &&
+          (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+          (!('additionalPhones' in data) || (data.additionalPhones is list && data.additionalPhones.size() <= 5)) &&
+          (!('homeDelivery' in data) || data.homeDelivery is bool) &&
+          (!('isFavorite' in data) || data.isFavorite is bool);
+      }
+      allow read: if isSignedIn() && isOwner(resource.data.userId);
+      allow create: if isSignedIn() && isOwner(request.resource.data.userId) && validPharmacy(request.resource.data);
+      allow update: if isSignedIn() && isOwner(resource.data.userId) && isOwner(request.resource.data.userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.pharmacyId == resource.data.pharmacyId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && validPharmacy(request.resource.data);
+      allow delete: if isSignedIn() && isOwner(resource.data.userId);
+    }
+
+    match /directory_facilities/{docId} {
+      function validFacility(data) {
+        return data.keys().hasAll(['facilityId','userId','name','type','nature','address','primaryPhone','primaryPhoneNormalized']) &&
+          data.facilityId == docId &&
+          data.userId is string && data.userId.size() > 0 &&
+          data.name is string && data.name.size() >= 2 && data.name.size() <= 150 &&
+          data.type is string && data.type.size() >= 2 && data.type.size() <= 120 &&
+          data.nature is string && data.nature.size() >= 2 && data.nature.size() <= 60 &&
+          data.address is string && data.address.size() >= 3 && data.address.size() <= 250 &&
+          data.primaryPhone is string && data.primaryPhone.size() >= 7 && data.primaryPhone.size() <= 20 &&
+          data.primaryPhoneNormalized is string && data.primaryPhoneNormalized.size() >= 7 && data.primaryPhoneNormalized.size() <= 16 &&
+          (!('locality' in data) || (data.locality is string && data.locality.size() <= 120)) &&
+          (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+          (!('website' in data) || (data.website is string && data.website.size() <= 300)) &&
+          (!('mapsUrl' in data) || (data.mapsUrl is string && data.mapsUrl.size() <= 500)) &&
+          (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+          (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+          (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 120)) &&
+          (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 120)) &&
+          (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 120)) &&
+          (!('schedule' in data) || (data.schedule is string && data.schedule.size() <= 200)) &&
+          (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+          (!('additionalPhones' in data) || (data.additionalPhones is list && data.additionalPhones.size() <= 5)) &&
+          (!('isFavorite' in data) || data.isFavorite is bool);
+      }
+      allow read: if isSignedIn() && isOwner(resource.data.userId);
+      allow create: if isSignedIn() && isOwner(request.resource.data.userId) && validFacility(request.resource.data);
+      allow update: if isSignedIn() && isOwner(resource.data.userId) && isOwner(request.resource.data.userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.facilityId == resource.data.facilityId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && validFacility(request.resource.data);
+      allow delete: if isSignedIn() && isOwner(resource.data.userId);
+    }
+
+    match /directory_catalogs/{userId} {
+      allow read, create, update: if isSignedIn() && request.auth.uid == userId;
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // ==================== SHOPPING LIST ====================
+    match /shopping_list/{itemId} {
+      function isValidShoppingStringField(data, field, maxLen) {
+        return (field in data) && data[field] is string && data[field].size() <= maxLen;
+      }
+
+      function validShoppingItem(data) {
+        return data.keys().hasOnly([
+            'itemId', 'userId', 'familyId', 'linkedMedicationId', 'linkedSourceType',
+            'linkedTreatmentId', 'medicationTipo', 'nombre', 'marcaComercial', 'cantidad',
+            'precioUnitario', 'descripcion', 'comprado', 'stockConfirmado', 'createdAt', 'updatedAt',
+            'purchaseUnit', 'inventoryUnit', 'unitsPerPurchase', 'quantityToReceiveInventoryUnits',
+            'categoria', 'presentacion'
+          ]) &&
+          data.keys().hasAll([
+            'itemId', 'userId', 'familyId', 'linkedMedicationId', 'linkedSourceType',
+            'linkedTreatmentId', 'medicationTipo', 'nombre', 'marcaComercial', 'cantidad',
+            'descripcion', 'comprado', 'stockConfirmado', 'createdAt', 'updatedAt'
+          ]) &&
+          data.itemId is string &&
+          data.itemId == itemId &&
+          data.userId is string &&
+          data.userId.size() > 0 &&
+          data.familyId is string &&
+          data.linkedMedicationId is string &&
+          data.linkedSourceType is string &&
+          data.linkedSourceType in ['', 'MEDICATION', 'TREATMENT_MEDICATION'] &&
+          data.linkedTreatmentId is string &&
+          data.medicationTipo is string &&
+          data.medicationTipo.size() > 0 &&
+          data.medicationTipo.size() <= 40 &&
+          data.nombre is string &&
+          data.nombre.size() >= 2 &&
+          data.nombre.size() <= 120 &&
+          isValidShoppingStringField(data, 'marcaComercial', 80) &&
+          isValidShoppingStringField(data, 'descripcion', 250) &&
+          (data.cantidad is int || data.cantidad is float) &&
+          data.cantidad > 0 &&
+          data.cantidad <= 999999 &&
+          (!('precioUnitario' in data) || data.precioUnitario == null || (data.precioUnitario is number && data.precioUnitario > 0 && data.precioUnitario <= 99999999)) &&
+          (!('purchaseUnit' in data) || (data.purchaseUnit is string && data.purchaseUnit.size() <= 40)) &&
+          (!('inventoryUnit' in data) || (data.inventoryUnit is string && data.inventoryUnit.size() <= 40)) &&
+          (!('unitsPerPurchase' in data) || (data.unitsPerPurchase is number && data.unitsPerPurchase > 0 && data.unitsPerPurchase <= 1000000)) &&
+          (!('quantityToReceiveInventoryUnits' in data) || (data.quantityToReceiveInventoryUnits is number && data.quantityToReceiveInventoryUnits >= 0 && data.quantityToReceiveInventoryUnits <= 100000000)) &&
+          (!('categoria' in data) || data.categoria in ['MEDICAMENTO', 'GENERAL']) &&
+          (!('presentacion' in data) || (data.presentacion is string && data.presentacion.size() <= 80)) &&
+          data.comprado is bool &&
+          data.stockConfirmado is bool &&
+          data.createdAt is int &&
+          data.createdAt > 0 &&
+          data.updatedAt is int &&
+          data.updatedAt > 0 &&
+          // Si está vinculado, debe tener ID y tipo coherente
+          ((data.linkedMedicationId == '' && data.linkedSourceType == '' && data.linkedTreatmentId == '') ||
+           (data.linkedMedicationId.size() > 0 && data.linkedSourceType in ['MEDICATION', 'TREATMENT_MEDICATION'])) &&
+          // Un ítem confirmado también debe estar marcado como comprado
+          (!data.stockConfirmado || data.comprado);
+      }
+
+      function unchangedShoppingKeys() {
+        return request.resource.data.itemId == resource.data.itemId &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.familyId == resource.data.familyId &&
+          request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      allow read: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        (!isPersonal(resource.data.familyId) && (hasViewPerm(resource.data.familyId, 'shopView') || hasViewPerm(resource.data.familyId, 'shopViewHistory')))
+      );
+      allow create: if isSignedIn() &&
+        isOwner(request.resource.data.userId) &&
+        (isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'shopAddItem') || hasPerm(request.resource.data.familyId, 'shopCreateList')) &&
+        validShoppingItem(request.resource.data) &&
+        request.resource.data.comprado == false &&
+        request.resource.data.stockConfirmado == false;
+      allow update: if isSignedIn() &&
+        (
+          (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+          (
+            !isPersonal(resource.data.familyId) && (
+              (request.resource.data.comprado != resource.data.comprado && hasPerm(resource.data.familyId, 'shopMarkPurchased')) ||
+              ((request.resource.data.stockConfirmado != resource.data.stockConfirmado ||
+                (('quantityToReceiveInventoryUnits' in request.resource.data || 'quantityToReceiveInventoryUnits' in resource.data) &&
+                  request.resource.data.get('quantityToReceiveInventoryUnits', 0) != resource.data.get('quantityToReceiveInventoryUnits', 0))) &&
+                (hasPerm(resource.data.familyId, 'shopMarkPurchased') ||
+                 hasPerm(resource.data.familyId, 'stockIncrease') ||
+                 hasPerm(resource.data.familyId, 'stockRegisterIn'))) ||
+              (request.resource.data.cantidad != resource.data.cantidad && hasPerm(resource.data.familyId, 'shopEditQuantities')) ||
+              hasPerm(resource.data.familyId, 'shopEditItem')
+            )
+          )
+        ) &&
+        validShoppingItem(request.resource.data) &&
+        unchangedShoppingKeys() &&
+        // No permitir revertir una recepción confirmada
+        (!resource.data.stockConfirmado || request.resource.data.stockConfirmado == true) &&
+        (!resource.data.stockConfirmado || request.resource.data.comprado == true);
+      allow delete: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && isOwner(resource.data.userId)) ||
+        (!isPersonal(resource.data.familyId) && (hasPerm(resource.data.familyId, 'shopDeleteItem') || hasPerm(resource.data.familyId, 'shopDeleteList')))
+      );
+    }
+
+    // ==================== CHAT FAMILIAR ====================
+    match /family_chats/{familyId} {
+      function familyChatActive(fid) {
+        return exists(/databases/$(database)/documents/families/$(fid)) &&
+          (!('deleted' in familyData(fid)) || familyData(fid).deleted != true) &&
+          (!('chatActive' in familyData(fid)) || familyData(fid).chatActive != false);
+      }
+
+      function chatConfigData(fid) {
+        return get(/databases/$(database)/documents/family_chats/$(fid)).data;
+      }
+
+      function dowKey(dow) {
+        return dow == 1 ? '1' :
+          dow == 2 ? '2' :
+          dow == 3 ? '3' :
+          dow == 4 ? '4' :
+          dow == 5 ? '5' :
+          dow == 6 ? '6' : '7';
+      }
+
+      function dayTodayOpen(rule, localMin) {
+        return ('enabled' in rule && rule.enabled == true) &&
+          ('openMinute' in rule && rule.openMinute is int) &&
+          ('closeMinute' in rule && rule.closeMinute is int) && (
+            rule.openMinute < rule.closeMinute
+              ? (localMin >= rule.openMinute && localMin < rule.closeMinute)
+              : (rule.openMinute > rule.closeMinute
+                  ? (localMin >= rule.openMinute)
+                  : true)
+          );
+      }
+
+      function dayWrapOpen(rule, localMin) {
+        return ('enabled' in rule && rule.enabled == true) &&
+          ('openMinute' in rule && rule.openMinute is int) &&
+          ('closeMinute' in rule && rule.closeMinute is int) &&
+          rule.openMinute > rule.closeMinute &&
+          localMin < rule.closeMinute;
+      }
+
+      function resolveDayRule(rulesMap, key, defaultEnabled) {
+        return (key in rulesMap && rulesMap[key] is map)
+          ? rulesMap[key]
+          : {'enabled': defaultEnabled, 'openMinute': 420, 'closeMinute': 1320};
+      }
+
+      function computeChatLocalTimestamp(cfg) {
+        let offsetMin = ('scheduleTimezoneOffsetMinutes' in cfg && cfg.scheduleTimezoneOffsetMinutes is int)
+          ? cfg.scheduleTimezoneOffsetMinutes
+          : 0;
+        return offsetMin >= 0
+          ? (request.time + duration.value(offsetMin, 'm'))
+          : (request.time - duration.value(-offsetMin, 'm'));
+      }
+
+      function isScheduleWindowOpen(cfg) {
+        let localTs = computeChatLocalTimestamp(cfg);
+        let dow = localTs.dayOfWeek();
+        let localMin = localTs.hours() * 60 + localTs.minutes();
+        let rulesMap = ('daySchedules' in cfg && cfg.daySchedules is map) ? cfg.daySchedules : {};
+        return dayTodayOpen(resolveDayRule(rulesMap, dowKey(dow), true), localMin) ||
+          dayWrapOpen(resolveDayRule(rulesMap, dowKey(dow == 1 ? 7 : dow - 1), false), localMin);
+      }
+
+      function memHasChatAccess(mem, needAdmin) {
+        let r = memRole(mem);
+        return !isMemberSuspended(mem) && (
+          r == 'admin' || (!needAdmin && (
+            ('permissions' in mem && mem.permissions is map)
+              ? mem.permissions.get('chatParticipate', false) == true
+              : (r == 'cuidador')
+          ))
+        );
+      }
+
+      function hasChatWriteRole(fid, needAdmin) {
+        return isSignedIn() && !isPersonal(fid) &&
+          exists(/databases/$(database)/documents/families/$(fid)) && (
+            famIsPrimaryData(familyData(fid)) ||
+            (memberExists(fid, request.auth.uid) && memHasChatAccess(memberData(fid, request.auth.uid), needAdmin))
+          );
+      }
+
+      function canWriteExistingChatNow(fid, cfg) {
+        let overrideMode = ('manualOverrideMode' in cfg && cfg.manualOverrideMode is string && cfg.manualOverrideMode != '')
+          ? cfg.manualOverrideMode
+          : 'NONE';
+        let hasUntil = ('manualOverrideUntilMillis' in cfg && cfg.manualOverrideUntilMillis is number && cfg.manualOverrideUntilMillis > 0);
+        let overrideActive = overrideMode != 'NONE' && (!hasUntil || request.time.toMillis() < cfg.manualOverrideUntilMillis);
+        let autoOn = ('autoScheduleEnabled' in cfg && cfg.autoScheduleEnabled == true) &&
+          (!('autoSchedulePaused' in cfg) || cfg.autoSchedulePaused != true);
+        let scheduleOpen = overrideActive
+          ? (overrideMode in ['OPEN_EXTRA', 'MANUAL_OPEN'])
+          : (!autoOn || isScheduleWindowOpen(cfg));
+        let closedPolicy = ('closedWritePolicy' in cfg && cfg.closedWritePolicy is string && cfg.closedWritePolicy != '')
+          ? cfg.closedWritePolicy
+          : 'NO_ONE';
+        let paused = 'chatPausedByAdmin' in cfg && cfg.chatPausedByAdmin == true;
+        let onlyAdmins = 'adminOnly' in cfg && cfg.adminOnly == true;
+        return hasChatWriteRole(fid, !scheduleOpen || paused || onlyAdmins) &&
+          (scheduleOpen || (!paused && closedPolicy == 'ADMINS_ONLY'));
+      }
+
+      function canWriteMessageNow(fid) {
+        return !exists(/databases/$(database)/documents/family_chats/$(fid))
+          ? hasChatWriteRole(fid, false)
+          : canWriteExistingChatNow(fid, chatConfigData(fid));
+      }
+
+      function canMemberPinInChat(fid) {
+        let memberPinEnabled = exists(/databases/$(database)/documents/family_chats/$(fid)) &&
+          ('allowMemberPin' in chatConfigData(fid)) &&
+          chatConfigData(fid).allowMemberPin == true;
+        return hasChatWriteRole(fid, !memberPinEnabled);
+      }
+
+      function canMemberUnpinInChat(fid) {
+        let memberUnpinEnabled = exists(/databases/$(database)/documents/family_chats/$(fid)) &&
+          ('allowMemberUnpin' in chatConfigData(fid)) &&
+          chatConfigData(fid).allowMemberUnpin == true;
+        return hasChatWriteRole(fid, !memberUnpinEnabled);
+      }
+
+      function canMemberStarInChat(fid) {
+        let memberStarEnabled = exists(/databases/$(database)/documents/family_chats/$(fid)) &&
+          ('allowMemberManageStarred' in chatConfigData(fid)) &&
+          chatConfigData(fid).allowMemberManageStarred == true;
+        return hasChatWriteRole(fid, !memberStarEnabled);
+      }
+
+      allow read: if isSignedIn() && isMember(familyId);
+      allow create: if isSignedIn() &&
+        isMember(familyId) &&
+        familyChatActive(familyId) &&
+        (!('familyId' in request.resource.data) || request.resource.data.familyId == familyId);
+      allow update: if isSignedIn() && isMember(familyId) && (
+        (
+          isAdmin(familyId) &&
+          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl']) ||
+            validGroupPhotoUrl(request.resource.data.get('photoUrl', ''))) &&
+          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['groupDescription']) ||
+            (request.resource.data.get('groupDescription', '') is string &&
+             request.resource.data.get('groupDescription', '').size() <= 250))
+        ) || (
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['lastMessageText', 'lastMessageAt', 'lastMessageSenderName', 'updatedAt']) &&
+          familyChatActive(familyId) &&
+          canWriteMessageNow(familyId)
+        ) || (
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['photoUrl', 'updatedAt']) &&
+          familyChatActive(familyId) &&
+          chatGroupPermEnabled(familyId, 'allowMemberChangeGroupPhoto') &&
+          validGroupPhotoUrl(request.resource.data.get('photoUrl', ''))
+        ) || (
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['groupDescription', 'updatedAt']) &&
+          familyChatActive(familyId) &&
+          chatGroupPermEnabled(familyId, 'allowMemberEditGroupInfo') &&
+          request.resource.data.get('groupDescription', '') is string &&
+          request.resource.data.get('groupDescription', '').size() <= 250
+        )
+      );
+      allow delete: if false;
+
+      match /user_prefs/{prefUid} {
+        allow get: if isSignedIn() && isMember(familyId);
+        allow list: if isSignedIn() && isMember(familyId) && isAdmin(familyId);
+        allow create, update: if isSignedIn() && isMember(familyId) && request.auth.uid == prefUid;
+        allow delete: if false;
+
+        match /hidden_messages/{hiddenMessageId} {
+          allow read, create, update, delete: if isSignedIn() && isMember(familyId) && request.auth.uid == prefUid;
+        }
+
+        // Marcador privado e individual de "Vaciar chat" (nunca visible ni modificable por otros integrantes).
+        match /private_state/{stateId} {
+          allow read: if isSignedIn() && isMember(familyId) && request.auth.uid == prefUid;
+          allow create: if isSignedIn() &&
+            isMember(familyId) &&
+            request.auth.uid == prefUid &&
+            stateId == 'clear_marker' &&
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.familyId == familyId &&
+            request.resource.data.clearedAt is number &&
+            request.resource.data.clearedAt >= 0 &&
+            (!('lastClearedMessageId' in request.resource.data) || request.resource.data.lastClearedMessageId is string) &&
+            request.resource.data.createdAtServer == request.time;
+          allow update: if isSignedIn() &&
+            isMember(familyId) &&
+            request.auth.uid == prefUid &&
+            stateId == 'clear_marker' &&
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.familyId == familyId &&
+            request.resource.data.clearedAt is number &&
+            request.resource.data.clearedAt >= resource.data.clearedAt &&
+            (!('lastClearedMessageId' in request.resource.data) || request.resource.data.lastClearedMessageId is string) &&
+            request.resource.data.createdAtServer == request.time;
+          allow delete: if false;
+        }
+      }
+
+      function validOwnReceiptMapUpdate(fieldKey, uid) {
+        let changed = fieldKey in request.resource.data.diff(resource.data).affectedKeys();
+        let prevMap = (fieldKey in resource.data && resource.data[fieldKey] is map) ? resource.data[fieldKey] : {};
+        return !changed || (
+          request.resource.data[fieldKey] is map &&
+          request.resource.data[fieldKey].diff(prevMap).affectedKeys().hasOnly([uid])
+        );
+      }
+
+      // 2000 caracteres Unicode (hasta 4 bytes UTF-8 por caracter)
+      function validMessageTextSize(data) {
+        return !('text' in data) || (
+          data.text is string &&
+          data.text.size() <= 8000
+        );
+      }
+
+      // Solo se admiten enlaces HTTPS o recursos internos preset:// (prohibido subir Base64 data:*)
+      function validOnlineMediaField(val) {
+        return val is string && (
+          val == '' ||
+          val.matches('https://.*') ||
+          val.matches('preset://.*')
+        );
+      }
+
+      function validOnlineMediaUrls(data) {
+        return (!('mediaUrl' in data) || validOnlineMediaField(data.mediaUrl)) &&
+          (!('mediaThumbnailUrl' in data) || validOnlineMediaField(data.mediaThumbnailUrl));
+      }
+
+      function withinTenMinutes(data) {
+        return (
+          ('createdAtServer' in data && data.createdAtServer is timestamp &&
+            (request.time.toMillis() - data.createdAtServer.toMillis()) >= 0 &&
+            (request.time.toMillis() - data.createdAtServer.toMillis()) <= 600000) ||
+          (!('createdAtServer' in data) &&
+            ('createdAt' in data && data.createdAt is number &&
+              (request.time.toMillis() - data.createdAt) >= 0 &&
+              (request.time.toMillis() - data.createdAt) <= 600000))
+        );
+      }
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && isMember(familyId);
+        allow create: if isSignedIn() &&
+          familyChatActive(familyId) &&
+          request.resource.data.familyId == familyId &&
+          request.resource.data.senderId == request.auth.uid &&
+          (!('createdAtServer' in request.resource.data) || request.resource.data.createdAtServer == request.time) &&
+          validMessageTextSize(request.resource.data) &&
+          validOnlineMediaUrls(request.resource.data) && (
+            (
+              (!('type' in request.resource.data) || request.resource.data.type != 'SYSTEM') &&
+              isMember(familyId) &&
+              canWriteMessageNow(familyId) &&
+              (
+                !('type' in request.resource.data) ||
+                request.resource.data.type != 'POLL' ||
+                isAdmin(familyId) ||
+                !exists(/databases/$(database)/documents/family_chats/$(familyId)) ||
+                !('allowMemberPolls' in chatConfigData(familyId)) ||
+                chatConfigData(familyId).allowMemberPolls == true
+              )
+            ) || (
+              ('type' in request.resource.data && request.resource.data.type == 'SYSTEM') && (
+                (
+                  ('systemAction' in request.resource.data && request.resource.data.systemAction == 'MEMBER_LEFT') &&
+                  exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid))
+                ) || (
+                  isMember(familyId) && (
+                    ('systemAction' in request.resource.data && request.resource.data.systemAction == 'MEMBER_JOINED') ||
+                    hasChatWriteRole(familyId, false)
+                  )
+                )
+              )
+            )
+          );
+
+        allow update: if isSignedIn() && isMember(familyId) &&
+          (!('type' in resource.data) || resource.data.type != 'SYSTEM') && (
+          // Confirmacion de entrega, lectura y vista de menciones (@ / @all) por integrante (cada integrante solo actualiza su propio UID)
+          (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['deliveredTo', 'readBy', 'mentionReadBy']) &&
+            (!('senderId' in resource.data) || resource.data.senderId != request.auth.uid) &&
+            validOwnReceiptMapUpdate('deliveredTo', request.auth.uid) &&
+            validOwnReceiptMapUpdate('readBy', request.auth.uid) &&
+            validOwnReceiptMapUpdate('mentionReadBy', request.auth.uid)
+          ) ||
+          // Reacciones y votos en encuestas por participantes autorizados
+          (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['reactions', 'poll']) &&
+            familyChatActive(familyId) &&
+            (!('deletedForAll' in resource.data) || resource.data.deletedForAll != true) &&
+            canWriteMessageNow(familyId)
+          ) ||
+          // Fijar, quitar, modificar duracion o limpiar pins temporales vencidos (respetando permiso separado de fijar vs desfijar)
+          (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['pinned', 'pinnedByUid', 'pinnedByName', 'pinnedAt', 'pinMode', 'pinDurationSeconds', 'pinExpiresAt']) &&
+            (
+              (request.resource.data.pinned == true && canMemberPinInChat(familyId)) ||
+              (request.resource.data.pinned == false && canMemberUnpinInChat(familyId)) ||
+              (
+                ('pinned' in resource.data && resource.data.pinned == true) &&
+                ('pinMode' in resource.data && resource.data.pinMode == 'TEMPORARY') &&
+                ('pinExpiresAt' in resource.data && resource.data.pinExpiresAt is number) &&
+                request.time.toMillis() >= resource.data.pinExpiresAt &&
+                request.resource.data.pinned == false &&
+                request.resource.data.pinnedByUid == '' &&
+                request.resource.data.pinnedByName == '' &&
+                request.resource.data.pinnedAt == 0 &&
+                request.resource.data.pinDurationSeconds == 0 &&
+                request.resource.data.pinExpiresAt == null
+              )
+            )
+          ) ||
+          // Destacar o quitar de destacados respetando permiso del grupo allowMemberManageStarred
+          (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['starred', 'starredByUid', 'starredByName', 'starredAt']) &&
+            (!('deletedForAll' in resource.data) || resource.data.deletedForAll != true) &&
+            canMemberStarInChat(familyId)
+          ) ||
+          // Edicion de texto estrictamente dentro de 10 minutos (hora del servidor) solo por el autor
+          (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['text', 'edited', 'editedAt', 'editHistory', 'mentionedUserIds', 'mentionAll']) &&
+            ('senderId' in resource.data && resource.data.senderId == request.auth.uid) &&
+            (!('deletedForAll' in resource.data) || resource.data.deletedForAll != true) &&
+            ('type' in resource.data && resource.data.type == 'TEXT') &&
+            request.resource.data.senderId == resource.data.senderId &&
+            withinTenMinutes(resource.data) &&
+            validMessageTextSize(request.resource.data) &&
+            request.resource.data.edited == true
+          ) ||
+          // Eliminar para todos: estrictamente dentro de 10 minutos (hora del servidor), autor o admin
+          (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'deletedForAll', 'deletedByUid', 'deletedByName', 'deletedByRole', 'deletedReason', 'deletedAt',
+                'text', 'mediaUrl', 'mediaThumbnailUrl', 'mediaTitle',
+                'linkPreviewUrl', 'linkPreviewTitle', 'linkPreviewDescription', 'linkPreviewThumbnailUrl',
+                'pinned', 'starred'
+              ]) &&
+            (!('deletedForAll' in resource.data) || resource.data.deletedForAll != true) &&
+            withinTenMinutes(resource.data) &&
+            request.resource.data.deletedForAll == true &&
+            request.resource.data.deletedByUid == request.auth.uid &&
+            (('senderId' in resource.data && resource.data.senderId == request.auth.uid) || hasChatWriteRole(familyId, true))
+          )
+        );
+
+        // Solo limpieza de mensajes temporales expirados por miembros o admins
+        allow delete: if isSignedIn() && isMember(familyId) && (
+          (
+            ('temporary' in resource.data && resource.data.temporary == true) &&
+            ('expiresAt' in resource.data && resource.data.expiresAt is number) &&
+            request.time.toMillis() >= resource.data.expiresAt
+          ) ||
+          isAdmin(familyId)
+        );
+      }
+
+      match /scheduled_messages/{scheduledId} {
+        allow read: if isSignedIn() && isMember(familyId) && (
+          isAdmin(familyId) || resource.data.senderId == request.auth.uid
+        );
+        allow create: if isSignedIn() &&
+          isMember(familyId) &&
+          isAdmin(familyId) &&
+          request.resource.data.familyId == familyId &&
+          request.resource.data.senderId == request.auth.uid;
+        allow update, delete: if isSignedIn() && isMember(familyId) && isAdmin(familyId);
+      }
+
+      match /presence/{presenceUid} {
+        function validTypingFields(data) {
+          return (!('isTyping' in data) || data.isTyping is bool) &&
+            (!('typingUpdatedAtMillis' in data) || (data.typingUpdatedAtMillis is number && data.typingUpdatedAtMillis >= 0)) &&
+            (!('typingExpiresAtMillis' in data) || (
+              data.typingExpiresAtMillis is number &&
+              data.typingExpiresAtMillis >= 0 &&
+              data.typingExpiresAtMillis <= request.time.toMillis() + 30000
+            )) &&
+            (
+              !('isTyping' in data) ||
+              data.isTyping == false ||
+              (
+                data.visibilityMode != 'HIDDEN' &&
+                ('typingExpiresAtMillis' in data && data.typingExpiresAtMillis > 0) &&
+                (
+                  isPrimaryFamilyAdmin(familyId) ||
+                  (memberExists(familyId, request.auth.uid) && memPermEval(familyId, 'chatParticipate'))
+                )
+              )
+            );
+        }
+
+        function validPresenceDoc(data) {
+          return data.uid == request.auth.uid &&
+            data.familyId == familyId &&
+            data.visibilityMode in ['ALL_FAMILIES', 'CHAT_ONLY', 'HIDDEN'] &&
+            (!('sessions' in data) || data.sessions is map) &&
+            (
+              data.visibilityMode != 'HIDDEN' || (
+                (!('sessions' in data) || data.sessions.size() == 0) &&
+                (!('lastDisconnectedAtMillis' in data) || data.lastDisconnectedAtMillis == 0) &&
+                (!('isTyping' in data) || data.isTyping == false) &&
+                (!('typingExpiresAtMillis' in data) || data.typingExpiresAtMillis == 0)
+              )
+            ) &&
+            validTypingFields(data);
+        }
+
+        allow get: if isSignedIn() && isMember(familyId) && (
+          request.auth.uid == presenceUid ||
+          resource == null ||
+          resource.data.visibilityMode != 'HIDDEN'
+        );
+        allow list: if isSignedIn() && isMember(familyId) && (
+          resource.data.visibilityMode in ['ALL_FAMILIES', 'CHAT_ONLY']
+        );
+        allow create: if isSignedIn() &&
+          isMember(familyId) &&
+          request.auth.uid == presenceUid &&
+          validPresenceDoc(request.resource.data);
+        allow update: if isSignedIn() &&
+          isMember(familyId) &&
+          request.auth.uid == presenceUid &&
+          validPresenceDoc(request.resource.data);
+        allow delete: if isSignedIn() && (request.auth.uid == presenceUid || isAdmin(familyId));
+      }
+    }
+
+    // ==================== REPORTES Y PROGRAMACIONES ====================
+    match /report_schedules/{scheduleId} {
+      allow read: if isSignedIn() && (
+        isOwner(resource.data.userId) ||
+        (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
+      );
+      allow create: if isSignedIn() && isOwner(request.resource.data.userId);
+      allow update: if isSignedIn() &&
+        isOwner(resource.data.userId) &&
+        request.resource.data.userId == resource.data.userId;
+      allow delete: if isSignedIn() && isOwner(resource.data.userId);
+    }
+
+    match /report_history/{entryId} {
+      allow read: if isSignedIn() && (
+        isOwner(resource.data.userId) ||
+        (!isPersonal(resource.data.familyId) && isMember(resource.data.familyId))
+      );
+      allow create: if isSignedIn() && isOwner(request.resource.data.userId);
+      allow update, delete: if false;
+    }
+
+    // ==================== AUDITORIA ====================
+    match /audit_logs/{auditId} {
+      allow read: if isSignedIn() && (
+        isOwner(resource.data.userId) ||
+        (!isPersonal(resource.data.familyId) &&
+          (isAdmin(resource.data.familyId) || hasViewPerm(resource.data.familyId, 'familyViewAuditLog')) &&
+          (isPrimaryFamilyAdmin(resource.data.familyId) || hasPerm(resource.data.familyId, 'familyViewAuditLog')))
+      );
+      // El autor solo puede registrar acciones a su propio nombre. Esto permite
+      // auditar incluso operaciones que eliminan la pertenencia a la familia.
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      // La auditoria es inmutable: no se permite modificar ni borrar.
+      allow update, delete: if false;
+    }
+
+    // ==================== MODULO DE TERAPIAS ====================
+    function therapyData(therapyId) {
+      return get(/databases/$(database)/documents/therapies/$(therapyId)).data;
+    }
+
+    function canAccessTherapyData(data) {
+      return isSignedIn() && (
+        (isPersonal(data.familyId) && (
+          ('ownerId' in data && data.ownerId == request.auth.uid) ||
+          ('userId' in data && data.userId == request.auth.uid)
+        )) ||
+        (!isPersonal(data.familyId) && hasViewPerm(data.familyId, 'therapyView'))
+      );
+    }
+
+    match /therapies/{therapyId} {
+      allow read: if isSignedIn() && (
+        canAccessTherapyData(resource.data) ||
+        ('sharedWithFamilyIds' in resource.data &&
+          resource.data.sharedWithFamilyIds is list && (
+            (resource.data.sharedWithFamilyIds.size() > 0 && hasViewPerm(resource.data.sharedWithFamilyIds[0], 'therapyView')) ||
+            (resource.data.sharedWithFamilyIds.size() > 1 && hasViewPerm(resource.data.sharedWithFamilyIds[1], 'therapyView')) ||
+            (resource.data.sharedWithFamilyIds.size() > 2 && hasViewPerm(resource.data.sharedWithFamilyIds[2], 'therapyView'))
+          ))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        (isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'therapyCreate'));
+      allow update: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && (resource.data.ownerId == request.auth.uid || resource.data.userId == request.auth.uid)) ||
+        (!isPersonal(resource.data.familyId) && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'deletedAt', 'deletedBy', 'updatedAt']) &&
+            hasPerm(resource.data.familyId, 'therapyDelete')) ||
+          hasPerm(resource.data.familyId, 'therapyEdit') ||
+          hasPerm(resource.data.familyId, 'therapyCreate')
+        ))
+      );
+      allow delete: if false;
+    }
+
+    match /therapy_sessions/{sessionId} {
+      allow read: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+        (!isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'therapyView')) ||
+        (resource.data.therapyId != "" && canAccessTherapyData(therapyData(resource.data.therapyId)))
+      );
+      allow create: if isSignedIn() && (
+        (isPersonal(request.resource.data.familyId) && request.resource.data.userId == request.auth.uid) ||
+        (!isPersonal(request.resource.data.familyId) && (
+          hasPerm(request.resource.data.familyId, 'therapyCreate') ||
+          hasPerm(request.resource.data.familyId, 'therapyScheduleSessions')
+        ))
+      );
+      allow update: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+        (!isPersonal(resource.data.familyId) && (
+          hasPerm(resource.data.familyId, 'therapyScheduleSessions') ||
+          hasPerm(resource.data.familyId, 'therapyMarkCompleted') ||
+          hasPerm(resource.data.familyId, 'therapyMarkNotCompleted') ||
+          hasPerm(resource.data.familyId, 'therapyRevertSession') ||
+          hasPerm(resource.data.familyId, 'therapyEdit')
+        ))
+      );
+      allow delete: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+        (!isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'therapyScheduleSessions'))
+      );
+    }
+
+    match /therapy_payments/{paymentId} {
+      allow read: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+        (!isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'therapyViewCosts'))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.recordedByUid == request.auth.uid &&
+        (isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'therapyManagePayments'));
+      allow update, delete: if false;
+    }
+
+    match /therapy_session_reversions/{revId} {
+      allow read: if isSignedIn() && (
+        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
+        (!isPersonal(resource.data.familyId) && hasViewPerm(resource.data.familyId, 'therapyView'))
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.revertedByUid == request.auth.uid &&
+        (isPersonal(request.resource.data.familyId) || hasPerm(request.resource.data.familyId, 'therapyRevertSession'));
+      allow update, delete: if false;
+    }
+
+    match /therapy_share_requests/{reqId} {
+      allow read: if isSignedIn() && (
+        resource.data.requestedByUid == request.auth.uid ||
+        isMember(resource.data.targetFamilyId)
+      );
+      allow create: if isSignedIn() && request.resource.data.requestedByUid == request.auth.uid;
+      allow update: if isSignedIn() && (
+        isPrimaryFamilyAdmin(resource.data.targetFamilyId) ||
+        hasPerm(resource.data.targetFamilyId, 'therapyCreate') ||
+        hasPerm(resource.data.targetFamilyId, 'treatLinkToFamily') ||
+        hasPerm(resource.data.targetFamilyId, 'familyManagePermissions')
+      );
+      allow delete: if false;
+    }
+
+    match /treatment_share_requests/{reqId} {
+      allow read: if isSignedIn() && (
+        resource.data.requestedByUid == request.auth.uid ||
+        isMember(resource.data.targetFamilyId)
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.requestedByUid == request.auth.uid &&
+        request.resource.data.status == 'PENDING' &&
+        isMember(request.resource.data.targetFamilyId);
+      allow update: if isSignedIn() &&
+        resource.data.status == 'PENDING' && (
+          (
+            request.resource.data.status == 'CANCELLED' &&
+            request.resource.data.cancelledByUid == request.auth.uid &&
+            (resource.data.requestedByUid == request.auth.uid || isPrimaryFamilyAdmin(resource.data.targetFamilyId))
+          ) ||
+          (
+            request.resource.data.reviewedByUid == request.auth.uid && (
+              (
+                request.resource.data.status == 'APPROVED' &&
+                (
+                  isPrimaryFamilyAdmin(resource.data.targetFamilyId) ||
+                  hasPerm(resource.data.targetFamilyId, 'treatApproveRequests')
+                ) &&
+                (
+                  resource.data.requestedByUid != request.auth.uid ||
+                  (
+                    'allowSelfTreatmentShareApproval' in familyData(resource.data.targetFamilyId) &&
+                    familyData(resource.data.targetFamilyId).allowSelfTreatmentShareApproval == true
+                  )
+                )
+              ) ||
+              (
+                request.resource.data.status == 'REJECTED' &&
+                (
+                  isPrimaryFamilyAdmin(resource.data.targetFamilyId) ||
+                  hasPerm(resource.data.targetFamilyId, 'treatRejectRequests')
+                )
+              )
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ==================== SISTEMA UNIFICADO DE NOTAS Y PAPELERA ====================
+    function noteTreatmentWritable(tr) {
+      return tr.get('deletedAt', null) == null &&
+        tr.get('archived', false) != true &&
+        !(tr.get('estado', '') in ['Finalizado', 'Completado', 'Archivado']);
+    }
+
+    function noteValidAttachedLinks(data) {
+      let links = data.get('attachedLinks', []);
+      return links is list && links.size() <= 10;
+    }
+
+    function noteNotSusp(mem) {
+      let until = mem.get('suspendedUntil', 0);
+      return mem.get('permissionsSuspended', false) != true ||
+        (until is number && until > 0 && request.time.toMillis() >= until);
+    }
+
+    function notePerm(mem, key, fallback) {
+      let perms = mem.get('permissions', {});
+      return perms is map && key in perms ? perms[key] == true : fallback;
+    }
+
+    function noteFamPrimary(fid) {
+      let fam = familyData(fid);
+      return fam.get('createdBy', '') == request.auth.uid ||
+        fam.get('ownerId', '') == request.auth.uid;
+    }
+
+    function noteFamPresent(fid) {
+      return !isPersonal(fid) &&
+        exists(/databases/$(database)/documents/families/$(fid));
+    }
+
+    function noteMemPresent(fid) {
+      return exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid));
+    }
+
+    function noteChatMem(fid) {
+      return noteFamPresent(fid) && (
+        noteFamPrimary(fid) ||
+        (noteMemPresent(fid) && noteNotSusp(memberData(fid, request.auth.uid)))
+      );
+    }
+
+    function noteChatRoleMemOk(mem, needAdmin) {
+      let r = mem.get('role', '');
+      return noteNotSusp(mem) && (
+        needAdmin ? r == 'admin' : notePerm(mem, 'chatParticipate', r == 'admin' || r == 'cuidador')
+      );
+    }
+
+    function noteChatRoleOk(fid, needAdmin) {
+      return noteFamPresent(fid) && (
+        noteFamPrimary(fid) ||
+        (noteMemPresent(fid) && noteChatRoleMemOk(memberData(fid, request.auth.uid), needAdmin))
+      );
+    }
+
+    function noteTreatMemOk(mem, mode) {
+      let r = mem.get('role', '');
+      let staff = r == 'admin' || r == 'cuidador';
+      return noteNotSusp(mem) && (
+        mode == 'V' ? notePerm(mem, 'treatView', true) :
+        mode == 'C' ? (notePerm(mem, 'treatCreate', staff) || notePerm(mem, 'treatEdit', staff)) :
+        mode == 'E' ? notePerm(mem, 'treatEdit', staff) :
+        mode == 'D' ? notePerm(mem, 'treatDelete', r == 'admin') :
+        (notePerm(mem, 'treatEdit', staff) || notePerm(mem, 'treatDelete', r == 'admin'))
+      );
+    }
+
+    function noteTreatRoleOk(fid, mode) {
+      return noteFamPresent(fid) && (
+        noteFamPrimary(fid) ||
+        (noteMemPresent(fid) && noteTreatMemOk(memberData(fid, request.auth.uid), mode))
+      );
+    }
+
+    function notePrivacySatisfied(data, allowPublic) {
+      return (allowPublic && data.privacyMode == 'FAMILY_PUBLIC') ||
+        (allowPublic &&
+          data.privacyMode == 'FAMILY_CUSTOM' &&
+          request.auth.uid in data.allowedUserIds) ||
+        data.creatorUid == request.auth.uid;
+    }
+
+    function noteTreatmentViewOk(data, tr) {
+      let trFam = tr.get('familyId', '');
+      return tr.get('deletedAt', null) == null && (
+        (isPersonal(trFam) && treatmentOwner(tr) && data.creatorUid == request.auth.uid) ||
+        (!isPersonal(trFam) && noteTreatRoleOk(trFam, 'V') && notePrivacySatisfied(data, true))
+      );
+    }
+
+    function canViewNoteData(data) {
+      let ctx = data.contextType;
+      return isSignedIn() && (
+        (ctx == 'GENERAL' &&
+          data.creatorUid == request.auth.uid &&
+          data.privacyMode == 'PRIVATE_OWNER' &&
+          data.get('familyId', '') == '') ||
+        (ctx == 'TREATMENT' &&
+          data.get('treatmentId', '') is string &&
+          treatmentExists(data.get('treatmentId', '')) &&
+          noteTreatmentViewOk(data, treatmentData(data.get('treatmentId', '')))) ||
+        (ctx == 'FAMILY_CHAT' &&
+          data.get('familyId', '') is string &&
+          noteChatMem(data.get('familyId', '')) &&
+          notePrivacySatisfied(data, true))
+      );
+    }
+
+    function noteTreatmentCreateOk(data, tr) {
+      let trFam = tr.get('familyId', '');
+      let allowed = data.get('allowedUserIds', []);
+      return noteTreatmentWritable(tr) && (
+        (isPersonal(trFam) &&
+          treatmentOwner(tr) &&
+          data.get('familyId', '') == '' &&
+          data.privacyMode == 'PRIVATE_OWNER' &&
+          allowed is list && allowed.size() == 0) ||
+        (!isPersonal(trFam) &&
+          data.get('familyId', '') == trFam &&
+          noteTreatRoleOk(trFam, 'C') &&
+          data.privacyMode in ['PRIVATE_OWNER', 'FAMILY_PUBLIC', 'FAMILY_CUSTOM'])
+      );
+    }
+
+    function canCreateNoteData(data) {
+      let ctx = data.contextType;
+      let famId = data.get('familyId', '');
+      let trId = data.get('treatmentId', '');
+      let content = data.get('content', '');
+      let allowed = data.get('allowedUserIds', []);
+      return isSignedIn() &&
+        data.creatorUid == request.auth.uid &&
+        data.status == 'ACTIVE' &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 600 &&
+        content is string && content.size() <= 32000 &&
+        noteValidAttachedLinks(data) && (
+          (ctx == 'GENERAL' &&
+            data.privacyMode == 'PRIVATE_OWNER' &&
+            famId == '' &&
+            trId == '' &&
+            allowed is list && allowed.size() == 0) ||
+          (ctx == 'TREATMENT' &&
+            trId is string &&
+            treatmentExists(trId) &&
+            noteTreatmentCreateOk(data, treatmentData(trId))) ||
+          (ctx == 'FAMILY_CHAT' &&
+            famId is string &&
+            trId == '' &&
+            noteChatRoleOk(famId, false) &&
+            data.privacyMode in ['PRIVATE_OWNER', 'FAMILY_PUBLIC', 'FAMILY_CUSTOM'])
+        );
+    }
+
+    function noteTreatActOk(data, tr, mode) {
+      let trFam = tr.get('familyId', '');
+      let uid = request.auth.uid;
+      let priv = data.get('privacyMode', 'PRIVATE_OWNER');
+      return noteTreatmentWritable(tr) && (
+        (isPersonal(trFam) && treatmentOwner(tr) && data.creatorUid == uid && priv == 'PRIVATE_OWNER') ||
+        (!isPersonal(trFam) &&
+          noteTreatRoleOk(trFam, 'V') &&
+          notePrivacySatisfied(data, true) && (
+            data.creatorUid == uid || (
+              priv != 'PRIVATE_OWNER' && (
+                (mode == 'D' && data.get('status', '') == 'IN_TRASH' && data.get('deletedByUid', '') == uid) ||
+                noteTreatRoleOk(trFam, mode)
+              )
+            )
+          ))
+      );
+    }
+
+    // mode: 'E' (editar), 'D' (mover/restaurar/eliminar), 'A' (revisión: autor, editar o eliminar)
+    function canActOnNote(data, mode) {
+      let ctx = data.contextType;
+      let uid = request.auth.uid;
+      let priv = data.get('privacyMode', 'PRIVATE_OWNER');
+      let famId = data.get('familyId', '');
+      return isSignedIn() && (
+        (ctx == 'GENERAL' && data.creatorUid == uid && priv == 'PRIVATE_OWNER' && famId == '') ||
+        (ctx == 'TREATMENT' &&
+          treatmentExists(data.get('treatmentId', '')) &&
+          noteTreatActOk(data, treatmentData(data.get('treatmentId', '')), mode)) ||
+        (ctx == 'FAMILY_CHAT' &&
+          noteChatMem(famId) && (
+            data.creatorUid == uid || (
+              priv != 'PRIVATE_OWNER' &&
+              notePrivacySatisfied(data, true) && (
+                (mode != 'E' && data.get('status', '') == 'IN_TRASH' && data.get('deletedByUid', '') == uid) ||
+                noteChatRoleOk(famId, true)
+              )
+            )
+          ))
+      );
+    }
+
+    function notePrivatizedTrOk(res, req, tr) {
+      return isPersonal(tr.get('familyId', '')) &&
+        treatmentOwner(tr) &&
+        req.privacyMode == 'PRIVATE_OWNER' &&
+        req.get('allowedUserIds', []).size() == 0 &&
+        req.diff(res).affectedKeys().hasOnly(['familyId', 'familyName', 'privacyMode', 'allowedUserIds', 'updatedAt', 'updatedAtServer', 'lastModifiedByUid', 'lastModifiedByName', 'version']);
+    }
+
+    function notePrivatizedByOwner(res, req) {
+      let trId = res.get('treatmentId', '');
+      return res.contextType == 'TREATMENT' &&
+        res.get('familyId', '') != '' &&
+        req.get('familyId', '') == '' &&
+        treatmentExists(trId) &&
+        notePrivatizedTrOk(res, req, treatmentData(trId));
+    }
+
+    match /notes/{noteId} {
+      allow read: if canViewNoteData(resource.data);
+      allow create: if canCreateNoteData(request.resource.data);
+      allow update: if isSignedIn() &&
+        request.resource.data.creatorUid == resource.data.creatorUid &&
+        request.resource.data.contextType == resource.data.contextType &&
+        request.resource.data.get('treatmentId', '') == resource.data.get('treatmentId', '') &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.title.size() <= 600 &&
+        request.resource.data.get('content', '') is string &&
+        request.resource.data.get('content', '').size() <= 32000 &&
+        noteValidAttachedLinks(request.resource.data) && (
+          notePrivatizedByOwner(resource.data, request.resource.data) || (
+            request.resource.data.get('familyId', '') == resource.data.get('familyId', '') &&
+            (
+              (request.resource.data.privacyMode == resource.data.privacyMode &&
+                request.resource.data.get('allowedUserIds', []) == resource.data.get('allowedUserIds', [])) ||
+              (
+                resource.data.creatorUid == request.auth.uid &&
+                resource.data.contextType != 'GENERAL' && (
+                  resource.data.contextType != 'TREATMENT' ||
+                  (treatmentExists(resource.data.get('treatmentId', '')) &&
+                    !isPersonal(treatmentData(resource.data.get('treatmentId', '')).get('familyId', '')))
+                )
+              )
+            ) &&
+            canActOnNote(
+              resource.data,
+              request.resource.data.status != resource.data.status ? 'D' : 'E'
+            )
+          )
+        );
+      allow delete: if resource.data.status == 'IN_TRASH' &&
+        canActOnNote(resource.data, 'D');
+
+      function noteRevParentOk(pNote) {
+        return pNote.creatorUid == request.auth.uid && pNote.contextType == 'GENERAL' &&
+          pNote.privacyMode == 'PRIVATE_OWNER' && pNote.get('familyId', '') == ''
+          ? true
+          : canActOnNote(pNote, 'A');
+      }
+
+      match /revisions/{revisionId} {
+        allow read: if exists(/databases/$(database)/documents/notes/$(noteId)) &&
+          canViewNoteData(get(/databases/$(database)/documents/notes/$(noteId)).data);
+        allow create: if isSignedIn() &&
+          request.resource.data.actorUid == request.auth.uid &&
+          request.resource.data.noteId == noteId && (
+            (exists(/databases/$(database)/documents/notes/$(noteId)) &&
+              noteRevParentOk(get(/databases/$(database)/documents/notes/$(noteId)).data)) ||
+            (!exists(/databases/$(database)/documents/notes/$(noteId)) &&
+              existsAfter(/databases/$(database)/documents/notes/$(noteId)) &&
+              noteRevParentOk(getAfter(/databases/$(database)/documents/notes/$(noteId)).data))
+          );
+        allow update: if false;
+        allow delete: if !exists(/databases/$(database)/documents/notes/$(noteId)) ||
+          (get(/databases/$(database)/documents/notes/$(noteId)).data.status == 'IN_TRASH' &&
+            canActOnNote(get(/databases/$(database)/documents/notes/$(noteId)).data, 'D'));
+      }
+    }
+
+    match /note_groups/{groupId} {
+      function canViewGroupTreatment(tr) {
+        let trFam = tr.get('familyId', '');
+        return (isPersonal(trFam) && treatmentOwner(tr)) || (!isPersonal(trFam) && noteTreatRoleOk(trFam, 'V'));
+      }
+
+      function canViewGroupData(data) {
+        let ctx = data.contextType;
+        return isSignedIn() && (
+          (ctx == 'GENERAL' && data.creatorUid == request.auth.uid && data.get('familyId', '') == '') ||
+          (ctx == 'TREATMENT' &&
+            treatmentExists(data.get('treatmentId', '')) &&
+            canViewGroupTreatment(treatmentData(data.get('treatmentId', '')))) ||
+          (ctx == 'FAMILY_CHAT' &&
+            data.get('familyId', '') is string &&
+            noteChatMem(data.get('familyId', '')))
+        );
+      }
+
+      function canCreateGroupData(data) {
+        let ctx = data.contextType;
+        let trId = data.get('treatmentId', '');
+        let famId = data.get('familyId', '');
+        return isSignedIn() &&
+          data.creatorUid == request.auth.uid &&
+          data.get('status', 'ACTIVE') == 'ACTIVE' &&
+          data.name is string && data.name.size() > 0 && data.name.size() <= 320 && (
+            (ctx == 'GENERAL' && famId == '' && trId == '') ||
+            (ctx == 'TREATMENT' &&
+              treatmentExists(trId) &&
+              noteTreatmentWritable(treatmentData(trId)) && (
+                (isPersonal(treatmentData(trId).get('familyId', '')) &&
+                  treatmentOwner(treatmentData(trId)) && famId == '') ||
+                (!isPersonal(treatmentData(trId).get('familyId', '')) &&
+                  famId == treatmentData(trId).get('familyId', '') &&
+                  noteTreatRoleOk(famId, 'C'))
+              )) ||
+            (ctx == 'FAMILY_CHAT' &&
+              trId == '' &&
+              famId is string &&
+              noteChatRoleOk(famId, false))
+          );
+      }
+
+      function canModifyGroupData(data) {
+        let ctx = data.contextType;
+        let uid = request.auth.uid;
+        let famId = data.get('familyId', '');
+        return isSignedIn() && (
+          (ctx == 'GENERAL' && data.creatorUid == uid && famId == '') ||
+          (ctx == 'TREATMENT' &&
+            treatmentExists(data.get('treatmentId', '')) &&
+            noteTreatmentWritable(treatmentData(data.get('treatmentId', ''))) && (
+              (isPersonal(treatmentData(data.get('treatmentId', '')).get('familyId', '')) &&
+                treatmentOwner(treatmentData(data.get('treatmentId', '')))) ||
+              (!isPersonal(treatmentData(data.get('treatmentId', '')).get('familyId', '')) &&
+                noteTreatRoleOk(treatmentData(data.get('treatmentId', '')).get('familyId', ''), 'V') &&
+                (data.creatorUid == uid ||
+                  noteTreatRoleOk(treatmentData(data.get('treatmentId', '')).get('familyId', ''), 'E')))
+            )) ||
+          (ctx == 'FAMILY_CHAT' &&
+            famId is string &&
+            noteChatMem(famId) &&
+            (data.creatorUid == uid || noteChatRoleOk(famId, true)))
+        );
+      }
+
+      allow read: if canViewGroupData(resource.data);
+      allow create: if canCreateGroupData(request.resource.data);
+      allow update: if isSignedIn() &&
+        request.resource.data.creatorUid == resource.data.creatorUid &&
+        request.resource.data.contextType == resource.data.contextType &&
+        request.resource.data.get('treatmentId', '') == resource.data.get('treatmentId', '') &&
+        request.resource.data.get('familyId', '') == resource.data.get('familyId', '') &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        canModifyGroupData(resource.data);
+      allow delete: if resource.data.status == 'IN_TRASH' &&
+        canModifyGroupData(resource.data);
+    }
+
+    // Control de intentos fallidos de inicio de sesion (administrado exclusivamente por Cloud Functions)
+    match /login_attempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    // Catch-all: deny read and write to unspecified collections
     match /{collection}/{docId} {
-      allow read: if isSignedIn();
-      allow write: if false;
+      allow read, write: if false;
     }
   }
 }
+

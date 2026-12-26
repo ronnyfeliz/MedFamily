@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <!-- Default English entries matching values-es/values-es-rUS emoji_picker_overrides.xml -->
+    <string name="emoji_category_recent">Recently used</string>
+    <string name="emoji_category_emotions">Smileys &amp; emotion</string>
+    <string name="emoji_category_people">People &amp; body</string>
+    <string name="emoji_category_animals_nature">Animals &amp; nature</string>
+    <string name="emoji_category_food_drink">Food &amp; drink</string>
+    <string name="emoji_category_travel_places">Travel &amp; places</string>
+    <string name="emoji_category_activity">Activities &amp; events</string>
+    <string name="emoji_category_objects">Objects</string>
+    <string name="emoji_category_symbols">Symbols</string>
+    <string name="emoji_category_flags">Flags</string>
+
+    <string name="emoji_empty_recent_category">You haven\'t used any emojis yet</string>
+    <string name="emoji_empty_non_recent_category">No emojis available</string>
+
+    <string name="emoji_content_desc">Emoji <xliff:g id="emoji" example="😆">%1$s</xliff:g></string>
+    <string name="emoji_bidirectional_switcher_clicked_desc">Emoji direction switched</string>
+    <string name="emoji_bidirectional_switcher_content_desc">Switch emoji direction</string>
+    <string name="emoji_skin_tone_dark_content_desc">dark skin tone</string>
+    <string name="emoji_skin_tone_light_content_desc">light skin tone</string>
+    <string name="emoji_skin_tone_medium_content_desc">medium skin tone</string>
+    <string name="emoji_skin_tone_medium_dark_content_desc">medium-dark skin tone</string>
+    <string name="emoji_skin_tone_medium_light_content_desc">medium-light skin tone</string>
+    <string name="emoji_skin_tone_shadow_content_desc">shadow</string>
+    <string name="emoji_variant_content_desc_template">%1$s and %2$s</string>
+    <string name="emoji_variant_selector_content_desc">emoji variant selector</string>
+</resources>

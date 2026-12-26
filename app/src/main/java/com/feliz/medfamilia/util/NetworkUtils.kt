@@ -16,42 +16,77 @@ object NetworkUtils {
     private val _isConnected = MutableStateFlow(true)
     val isConnected: StateFlow<Boolean> = _isConnected
 
-    fun register(context: Context) {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private var registered = false
 
-        val network = connectivityManager.activeNetwork
-        val capabilities = connectivityManager.getNetworkCapabilities(network)
-        _isConnected.value = capabilities != null &&
-                (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+    private fun hasValidInternet(capabilities: NetworkCapabilities?): Boolean =
+        capabilities != null &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && (
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            )
+
+    private fun isAnyNetworkConnected(
+        connectivityManager: ConnectivityManager,
+        excludingNetwork: Network? = null
+    ): Boolean {
+        val active = connectivityManager.activeNetwork
+        if (active != null && active != excludingNetwork &&
+            hasValidInternet(connectivityManager.getNetworkCapabilities(active))
+        ) {
+            return true
+        }
+        @Suppress("DEPRECATION")
+        return connectivityManager.allNetworks.any { net ->
+            net != excludingNetwork &&
+                hasValidInternet(connectivityManager.getNetworkCapabilities(net))
+        }
+    }
+
+    fun register(context: Context) {
+        val appContext = context.applicationContext
+        val connectivityManager =
+            appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        _isConnected.value = isAnyNetworkConnected(connectivityManager)
         Log.d(TAG, "Initial connection state: ${_isConnected.value}")
+        if (registered) return
+        registered = true
 
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
-        connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                _isConnected.value = true
-                Log.d(TAG, "Network available")
-            }
+        runCatching {
+            connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _isConnected.value = hasValidInternet(connectivityManager.getNetworkCapabilities(network)) ||
+                        isAnyNetworkConnected(connectivityManager)
+                    Log.d(TAG, "Network available: ${_isConnected.value}")
+                }
 
-            override fun onLost(network: Network) {
-                _isConnected.value = false
-                Log.d(TAG, "Network lost")
-            }
-        })
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    _isConnected.value = hasValidInternet(networkCapabilities) ||
+                        isAnyNetworkConnected(connectivityManager)
+                }
+
+                override fun onLost(network: Network) {
+                    _isConnected.value = isAnyNetworkConnected(connectivityManager, excludingNetwork = network)
+                    Log.d(TAG, "Network lost: ${_isConnected.value}")
+                }
+            })
+        }.onFailure { err ->
+            registered = false
+            Log.w(TAG, "Failed to register network callback: ${err.message}")
+        }
     }
 
     fun checkConnection(context: Context): Boolean {
         val connectivityManager =
             context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork
-        val capabilities = connectivityManager.getNetworkCapabilities(network)
-        val connected = capabilities != null &&
-                (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+        val connected = isAnyNetworkConnected(connectivityManager)
+        _isConnected.value = connected
         Log.d(TAG, "checkConnection: $connected")
         return connected
     }

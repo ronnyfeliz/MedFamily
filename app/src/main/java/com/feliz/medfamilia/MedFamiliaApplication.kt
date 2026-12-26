@@ -4,7 +4,12 @@ import android.app.Application
 import android.os.Looper
 import android.os.StrictMode
 import android.util.Log
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import com.feliz.medfamilia.util.ChatMediaService
+import com.feliz.medfamilia.util.ChatScheduleCoordinator
 import com.feliz.medfamilia.util.NotificationHelper
+import com.feliz.medfamilia.util.ReportScheduleCoordinator
 import com.feliz.medfamilia.util.SettingsManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -14,14 +19,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class MedFamiliaApplication : Application() {
+class MedFamiliaApplication : Application(), ImageLoaderFactory {
+
+    override fun newImageLoader(): ImageLoader = ChatMediaService.getImageLoader(this)
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         SettingsManager.init(this)
+        com.feliz.medfamilia.util.AppLocaleManager.syncDefaultLocale(this)
         NotificationHelper.createNotificationChannel(this)
+        if (com.feliz.medfamilia.util.ReportScheduleStore.hasAnyEnabledCachedSchedules(this)) {
+            ReportScheduleCoordinator.enqueuePeriodicCheck(this)
+        } else {
+            ReportScheduleCoordinator.cancelPeriodicCheck(this)
+        }
+        ChatScheduleCoordinator.enqueuePeriodicCheck(this)
         warmUpFirebase()
         installStrictMode()
         installAnrHandler()

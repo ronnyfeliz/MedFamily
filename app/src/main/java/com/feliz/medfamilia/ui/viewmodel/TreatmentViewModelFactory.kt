@@ -8,7 +8,7 @@ class TreatmentViewModelFactory(private val context: Context) : ViewModelProvide
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(TreatmentViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return TreatmentViewModel(context) as T
+            return TreatmentViewModel(context.applicationContext) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

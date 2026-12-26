@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 object DateTimeUtils {
 
@@ -22,27 +23,42 @@ object DateTimeUtils {
     }
 
     fun isWithin24Hours(fecha: String, horaReal: String?, horaProgramada: String): Boolean {
-        val time = horaReal ?: horaProgramada
-        return try {
-            val logDateTime = LocalDateTime.parse("$fecha $time", dateTimeFormatter)
-            val now = LocalDateTime.now()
-            val diff = Duration.between(logDateTime, now)
-            diff.toHours() < 24
-        } catch (e: Exception) {
-            false
-        }
+        // Medición estricta desde la hora programada (nunca desde horaReal).
+        return !DoseAutoClosurePolicy.isPast24HoursFromScheduled(
+            fecha = fecha,
+            horaProgramada = horaProgramada
+        )
     }
 
     fun getCurrentTimeString(): String {
         return LocalTime.now().format(timeFormatter)
     }
 
+    fun parseHourMinuteOrNull(raw: String): LocalTime? {
+        val cleaned = raw.trim()
+        if (cleaned.isBlank()) return null
+        return runCatching {
+            LocalTime.parse(cleaned, timeFormatter)
+        }.getOrElse {
+            runCatching { LocalTime.parse(cleaned, DateTimeFormatter.ofPattern("HH:mm")) }.getOrNull()
+        }
+    }
+
+    fun normalizeHourMinute(raw: String): String? {
+        val parsed = parseHourMinuteOrNull(raw) ?: return null
+        return parsed.format(DateTimeFormatter.ofPattern("HH:mm"))
+    }
+
     fun isWithinWindow(horaReal: String, ventanaInicio: String, ventanaFin: String): Boolean {
         return try {
-            val real = LocalTime.parse(horaReal.trim(), timeFormatter)
-            val inicio = LocalTime.parse(ventanaInicio.trim(), timeFormatter)
-            val fin = LocalTime.parse(ventanaFin.trim(), timeFormatter)
-            !real.isAfter(fin) && !real.isBefore(inicio)
+            val real = parseHourMinuteOrNull(horaReal) ?: return false
+            val inicio = parseHourMinuteOrNull(ventanaInicio) ?: return false
+            val fin = parseHourMinuteOrNull(ventanaFin) ?: return false
+            if (!fin.isBefore(inicio)) {
+                !real.isAfter(fin) && !real.isBefore(inicio)
+            } else {
+                !real.isBefore(inicio) || !real.isAfter(fin)
+            }
         } catch (e: Exception) {
             false
         }
@@ -50,8 +66,8 @@ object DateTimeUtils {
 
     fun isAfterWindow(horaReal: String, ventanaFin: String): Boolean {
         return try {
-            val real = LocalTime.parse(horaReal.trim(), timeFormatter)
-            val fin = LocalTime.parse(ventanaFin.trim(), timeFormatter)
+            val real = parseHourMinuteOrNull(horaReal) ?: return false
+            val fin = parseHourMinuteOrNull(ventanaFin) ?: return false
             real.isAfter(fin)
         } catch (e: Exception) {
             false
@@ -59,53 +75,105 @@ object DateTimeUtils {
     }
 
     fun isAfterWindow(fechaLog: String, horaReal: String, ventanaFin: String, horaProgramada: String): Boolean {
-        return try {
-            val date = LocalDate.parse(fechaLog, dateFormatter)
-            val schedTime = LocalTime.parse(horaProgramada.trim(), timeFormatter)
-            val finTime = LocalTime.parse(ventanaFin.trim(), timeFormatter)
-            val realTime = LocalTime.parse(horaReal.trim(), timeFormatter)
+        return isOutsideScheduleWindow(
+            fechaLog = fechaLog,
+            horaReal = horaReal,
+            horaProgramada = horaProgramada,
+            ventanaInicio = "",
+            ventanaFin = ventanaFin,
+            todayDate = runCatching { LocalDate.parse(fechaLog.trim(), dateFormatter) }.getOrDefault(LocalDate.now())
+        )
+    }
 
-            val schedDateTime = date.atTime(schedTime)
-            var finDateTime = date.atTime(finTime)
-            if (finTime.isBefore(schedTime)) {
-                finDateTime = finDateTime.plusDays(1)
+    fun isOutsideScheduleWindow(
+        fechaLog: String,
+        horaReal: String,
+        horaProgramada: String,
+        ventanaInicio: String = "",
+        ventanaFin: String = "",
+        todayDate: LocalDate = LocalDate.now()
+    ): Boolean {
+        return try {
+            val real = parseHourMinuteOrNull(horaReal) ?: return false
+            val start = parseHourMinuteOrNull(ventanaInicio.ifBlank { horaProgramada })
+                ?: parseHourMinuteOrNull(horaProgramada)
+                ?: return false
+            val end = parseHourMinuteOrNull(ventanaFin.ifBlank { horaProgramada })
+                ?: start
+
+            val logDate = runCatching { LocalDate.parse(fechaLog.trim(), dateFormatter) }.getOrNull()
+            if (logDate != null && logDate != todayDate) {
+                return true
             }
 
-            // Usamos LocalDateTime.now() para comparar con la fecha y hora de finalización de ventana
-            val realDateTime = LocalDateTime.now()
-            realDateTime.isAfter(finDateTime)
-        } catch (e: Exception) {
+            if (!end.isBefore(start)) {
+                real.isBefore(start) || real.isAfter(end)
+            } else {
+                // Ventana nocturna (p. ej. 23:30 - 00:30)
+                real.isBefore(start) && real.isAfter(end)
+            }
+        } catch (_: Exception) {
             false
         }
     }
 
+    fun parseFlexibleIsoDate(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        val asIso = runCatching { LocalDate.parse(trimmed, dateFormatter) }.getOrNull()
+        if (asIso != null) return asIso.format(dateFormatter)
+        val slash = runCatching { LocalDate.parse(trimmed, DateTimeFormatter.ofPattern("d/M/yyyy")) }.getOrNull()
+        return slash?.format(dateFormatter)
+    }
+
     fun formatDateDisplay(date: String): String {
+        val iso = parseFlexibleIsoDate(date) ?: return date
         return try {
-            val parsed = LocalDate.parse(date, dateFormatter)
-            val months = arrayOf("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
-            "${parsed.dayOfMonth} ${months[parsed.monthValue - 1]} ${parsed.year}"
+            val parsed = LocalDate.parse(iso, dateFormatter)
+            AppLocaleManager.formatLongDate(parsed)
         } catch (e: Exception) {
             date
         }
     }
 
-    fun formatTimeForDisplay(hora: String): String {
+    fun formatShortDateDisplay(date: String, today: LocalDate = LocalDate.now()): String {
+        val iso = parseFlexibleIsoDate(date) ?: return date
         return try {
-            val time = LocalTime.parse(hora.trim(), timeFormatter)
+            val parsed = LocalDate.parse(iso, dateFormatter)
+            AppLocaleManager.formatShortDate(parsed, today)
+        } catch (e: Exception) {
+            date
+        }
+    }
+
+    fun formatTimeForDisplay(
+        hora: String,
+        use24Hour: Boolean = SettingsManager.is24HourClock()
+    ): String {
+        return try {
+            val time = parseHourMinuteOrNull(hora) ?: return hora
             val hour = time.hour
             val minute = time.minute
-            val amPm = if (hour < 12) "AM" else "PM"
-            val displayHour = if (hour % 12 == 0) 12 else hour % 12
-            String.format("%d:%02d %s", displayHour, minute, amPm)
+            if (use24Hour) {
+                String.format(Locale.US, "%02d:%02d", hour, minute)
+            } else {
+                val amPm = if (hour < 12) "AM" else "PM"
+                val displayHour = if (hour % 12 == 0) 12 else hour % 12
+                String.format(Locale.US, "%d:%02d %s", displayHour, minute, amPm)
+            }
         } catch (e: Exception) {
             hora
         }
     }
 
     fun isTodayScheduled(diasSemana: List<String>): Boolean {
-        if (diasSemana.contains("diario")) return true
-        val todayName = getTodayDayName()
-        return diasSemana.contains(todayName)
+        val normalized = diasSemana.map { ListOrganizationEngine.normalizeText(it) }
+        if (normalized.isEmpty()) return true
+        if ("segun_necesidad" in normalized || "puntual" in normalized) return false
+        if ("diario" in normalized) return true
+        if ("cada_2_dias" in normalized) return true
+        val todayName = ListOrganizationEngine.normalizeText(getTodayDayName())
+        return normalized.contains(todayName)
     }
 
     private fun getTodayDayName(): String {
