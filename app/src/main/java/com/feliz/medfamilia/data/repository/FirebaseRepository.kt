@@ -27,9 +27,13 @@ import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+private val dailyLogSyncMutex = Mutex()
 
 class FamilySoleOwnerException(val familyName: String) :
     Exception("Eres el unico integrante de la familia. Debes eliminar la familia o cancelar la operacion.")
@@ -131,9 +135,12 @@ class FirebaseRepository {
         }
     }
 
-    suspend fun getAuditLogs(familyId: String = "", limit: Long = 100): List<AuditLog> {
+    suspend fun getAuditLogs(familyId: String = "", limit: Long = 100): List<AuditLog> =
+        getAuditLogsResult(familyId = familyId, limit = limit).getOrDefault(emptyList())
+
+    suspend fun getAuditLogsResult(familyId: String = "", limit: Long = 100): Result<List<AuditLog>> {
         return try {
-            val uid = getCurrentUserId() ?: return emptyList()
+            val uid = getCurrentUserId() ?: return Result.success(emptyList())
             val snap = if (familyId.isNotBlank()) {
                 val ctx = getEffectiveFamilyPermissions(familyId, uid)
                 if (ctx.isPrimaryAdmin || ctx.permissions.familyViewAuditLog) {
@@ -153,10 +160,14 @@ class FirebaseRepository {
                     .limit(limit)
                     .get().await()
             }
-            snap.toObjects(AuditLog::class.java).sortedByDescending { it.timestamp }
+            val parsed = snap.documents.mapNotNull { doc ->
+                val raw = doc.data ?: return@mapNotNull null
+                com.feliz.medfamilia.util.AuditLogParser.parseMap(doc.id, raw)
+            }
+            Result.success(com.feliz.medfamilia.util.AuditLogParser.normalizeAndSort(parsed))
         } catch (e: Exception) {
             Log.e("FirebaseRepo", "getAuditLogs failed", e)
-            emptyList()
+            Result.failure(e)
         }
     }
 
@@ -331,7 +342,8 @@ class FirebaseRepository {
                     "Tus tratamientos creados quedaron privados y tus registros historicos se conservan.",
                 fecha = DateTimeUtils.getTodayString(),
                 hora = DateTimeUtils.getCurrentTimeString(),
-                leido = false
+                leido = false,
+                createdAt = System.currentTimeMillis()
             )
         )
         saveAuditLog(
@@ -4252,18 +4264,27 @@ class FirebaseRepository {
             throw e
         }
 
-        val existingMedicationIds = existingLogs.map { it.medicationId }.toSet()
+        val existingById = existingLogs.associateBy { it.logId }
+        val existingMedTimeKeys = existingLogs.mapNotNull { log ->
+            val t = com.feliz.medfamilia.util.MedicationNotificationPolicy.normalizeHhMm(log.horaProgramada)
+            if (log.medicationId.isBlank() || t.isBlank()) null else "${log.medicationId}|$t"
+        }.toMutableSet()
         val newLogs = mutableListOf<MedicationLog>()
 
-        val medsNeedingSchedules = medications.filter { it.medicationId !in existingMedicationIds && it.stockDisponible }
-        val medIdsForSchedules = medsNeedingSchedules.map { it.medicationId }
-        val allSchedules = getSchedulesForMedications(medIdsForSchedules, familyId = familyId)
+        val medsAvailable = medications.filter { it.stockDisponible }
+        val allSchedules = getSchedulesForMedications(medsAvailable.map { it.medicationId }, familyId = familyId)
+        val todayLocal = java.time.LocalDate.now()
 
-        for (medication in medsNeedingSchedules) {
+        for (medication in medsAvailable) {
             val schedules = allSchedules[medication.medicationId] ?: emptyList()
             for (schedule in schedules) {
-                if (!com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(schedule, java.time.LocalDate.now())) continue
+                if (!com.feliz.medfamilia.util.RecordVisibility.isActive(schedule)) continue
+                if (!com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(schedule, todayLocal)) continue
+                val normTime = com.feliz.medfamilia.util.MedicationNotificationPolicy.normalizeHhMm(schedule.horaProgramada)
                 val logId = "${medication.medicationId}_${schedule.scheduleId}_$today"
+                val medTimeKey = "${medication.medicationId}|$normTime"
+                if (logId in existingById || medTimeKey in existingMedTimeKeys) continue
+                existingMedTimeKeys += medTimeKey
                 val log = MedicationLog(
                     logId = logId,
                     medicationId = medication.medicationId,
@@ -4283,13 +4304,16 @@ class FirebaseRepository {
             }
         }
 
-        if (newLogs.isNotEmpty()) {
-            // Un integrante de solo lectura o sin permisos de registro no debe fallar al consultar los horarios del día.
-            runCatching { saveLogs(newLogs) }
-                .onFailure { Log.w("FirebaseRepo", "saveLogs skipped/restricted for daily logs: ${it.message}") }
-        }
+        val merged = saveLogsIfAbsent(
+            candidates = newLogs,
+            existingLogs = existingLogs,
+            fecha = today,
+            familyId = familyId,
+            treatmentId = "",
+            uid = uid
+        )
 
-        return (existingLogs + newLogs)
+        return merged
             .filter { it.medicationId in medicationIds }
             .sortedBy { it.horaProgramada }
     }
@@ -4309,6 +4333,143 @@ class FirebaseRepository {
                 batch.set(ref, log)
             }
             batch.commit().await()
+        }
+    }
+
+    /**
+     * Inserta registros diarios nuevos de forma **atómica y condicional en Firestore**
+     * mediante `runTransaction { tx.get(docRef); if (!snap.exists()) tx.set(docRef, cand) }`.
+     *
+     * Garantías:
+     * - Si el documento no existe, solo una transacción logra crearlo.
+     * - Si ya existe (`pendiente`, `tomado`, `olvidado` o revertido), jamás se modifica ni sobrescribe;
+     *   se devuelve el documento autoritativo del servidor.
+     * - Ante conexión intermitente (`UNAVAILABLE` / `DEADLINE_EXCEEDED`), contención (`ABORTED`)
+     *   o permisos insuficientes (`PERMISSION_DENIED`), nunca cae a un `set()` incondicional:
+     *   reconcilia con lectura autoritativa y permite reintentos idempotentes al reconectar.
+     * - Requiere las reglas candidatas `firestore_medlog_tx_candidate.rules` (donde `allow get`
+     *   permite `resource == null` para usuarios autenticados sin abrir `allow list` ni escritura).
+     */
+    private suspend fun saveLogsIfAbsent(
+        candidates: List<MedicationLog>,
+        existingLogs: List<MedicationLog>,
+        fecha: String,
+        familyId: String,
+        treatmentId: String,
+        uid: String
+    ): List<MedicationLog> {
+        if (candidates.isEmpty()) return existingLogs
+        return dailyLogSyncMutex.withLock {
+            suspend fun fetchCurrentLogs(forceServer: Boolean): List<MedicationLog> {
+                var q: Query = db.collection("medication_log")
+                    .whereEqualTo("fecha", fecha)
+                    .whereEqualTo("familyId", familyId)
+                if (treatmentId.isNotBlank()) q = q.whereEqualTo("treatmentId", treatmentId)
+                if (familyId.isBlank()) q = q.whereEqualTo("userId", uid)
+                val source = if (forceServer) com.google.firebase.firestore.Source.SERVER
+                else com.google.firebase.firestore.Source.DEFAULT
+                return q.get(source).await().toObjects(MedicationLog::class.java)
+            }
+
+            // Pre-chequeo en servidor para deduplicar también por (medicationId, horaProgramada)
+            // cuando ya existe otro logId para la misma toma del día.
+            val freshExisting = runCatching { fetchCurrentLogs(forceServer = true) }
+                .getOrElse { err ->
+                    Log.w("FirebaseRepo", "saveLogsIfAbsent server pre-check unavailable, using loaded logs: ${err.message}")
+                    existingLogs
+                }
+            val authoritativeById = LinkedHashMap<String, MedicationLog>()
+            val existingMedTimeKeys = mutableSetOf<String>()
+            freshExisting.forEach { log ->
+                if (log.logId.isNotBlank()) authoritativeById[log.logId] = log
+                val t = com.feliz.medfamilia.util.MedicationNotificationPolicy.normalizeHhMm(log.horaProgramada)
+                if (log.medicationId.isNotBlank() && t.isNotBlank()) {
+                    existingMedTimeKeys += "${log.medicationId}|$t"
+                }
+            }
+
+            val actuallyMissing = candidates.filter { cand ->
+                if (cand.logId.isBlank()) return@filter false
+                val t = com.feliz.medfamilia.util.MedicationNotificationPolicy.normalizeHhMm(cand.horaProgramada)
+                val medTimeKey = "${cand.medicationId}|$t"
+                cand.logId !in authoritativeById && medTimeKey !in existingMedTimeKeys
+            }
+            if (actuallyMissing.isEmpty()) {
+                return@withLock authoritativeById.values.toList()
+            }
+
+            var sawErrorOrConflict = false
+            val resolvedTxLogs = mutableListOf<MedicationLog>()
+            for (cand in actuallyMissing) {
+                val docRef = db.collection("medication_log").document(cand.logId)
+                try {
+                    val txResult = db.runTransaction { tx ->
+                        val snap = tx.get(docRef)
+                        if (snap.exists()) {
+                            // Documento ya existente: conservarlo exactamente como está en servidor.
+                            val existing = snap.toObject(MedicationLog::class.java)
+                            if (existing != null) {
+                                if (existing.logId.isBlank()) existing.copy(logId = snap.id) else existing
+                            } else {
+                                null
+                            }
+                        } else {
+                            tx.set(docRef, cand)
+                            cand
+                        }
+                    }.await()
+                    if (txResult != null) {
+                        resolvedTxLogs += txResult
+                    } else {
+                        sawErrorOrConflict = true
+                        Log.w("FirebaseRepo", "saveLogsIfAbsent: snap existed but failed to deserialize for logId=${cand.logId}")
+                    }
+                } catch (e: FirebaseFirestoreException) {
+                    sawErrorOrConflict = true
+                    val tag = when (e.code) {
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                        FirebaseFirestoreException.Code.ABORTED,
+                        FirebaseFirestoreException.Code.ALREADY_EXISTS -> "saveLogsIfAbsent.txConflictOrDenied"
+                        FirebaseFirestoreException.Code.UNAVAILABLE,
+                        FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> "saveLogsIfAbsent.txOfflineOrTimeout"
+                        else -> "saveLogsIfAbsent.txError"
+                    }
+                    logFirestoreError(
+                        "medication_log",
+                        tag,
+                        e,
+                        "logId=${cand.logId} familyId=$familyId treatmentId=$treatmentId code=${e.code}"
+                    )
+                } catch (e: Exception) {
+                    sawErrorOrConflict = true
+                    logFirestoreError(
+                        "medication_log",
+                        "saveLogsIfAbsent.txUnexpectedError",
+                        e,
+                        "logId=${cand.logId} familyId=$familyId treatmentId=$treatmentId"
+                    )
+                }
+            }
+
+            if (sawErrorOrConflict) {
+                val reconciledServer = runCatching { fetchCurrentLogs(forceServer = true) }
+                    .getOrElse {
+                        runCatching { fetchCurrentLogs(forceServer = false) }
+                            .getOrElse { authoritativeById.values.toList() + resolvedTxLogs }
+                    }
+                backfillLogSnapshots(reconciledServer)
+                return@withLock com.feliz.medfamilia.util.DailyTreatmentDosePlanner
+                    .reconcileWithAuthoritativeLogs(
+                        authoritativeLogs = reconciledServer,
+                        candidates = resolvedTxLogs
+                    )
+            }
+
+            return@withLock com.feliz.medfamilia.util.DailyTreatmentDosePlanner
+                .reconcileWithAuthoritativeLogs(
+                    authoritativeLogs = authoritativeById.values.toList() + resolvedTxLogs,
+                    candidates = emptyList()
+                )
         }
     }
 
@@ -4448,19 +4609,22 @@ class FirebaseRepository {
                     // Registro de auditoría idempotente (no se duplica si otra sesión reintenta).
                     runCatching {
                         val auditId = "auto_miss_${updated.logId}"
+                        val actorName = runCatching { getUserName(uid) }.getOrDefault("")
                         db.collection("audit_logs").document(auditId).set(
                             mapOf(
-                                "logId" to auditId,
+                                "auditId" to auditId,
                                 "action" to "auto_close_missed_24h",
                                 "entityType" to "medication_log",
                                 "entityId" to updated.logId,
                                 "entityName" to updated.medicationName.ifBlank { "Medicamento" },
                                 "familyId" to updated.familyId,
                                 "userId" to uid,
+                                "userName" to actorName,
                                 "beforeState" to "estado=pendiente",
                                 "afterState" to "estado=olvidado; missedSource=AUTO_24H; stockDeducted=0",
                                 "reason" to closedReason,
                                 "details" to "Cierre automático tras 24 h sin registro (sin descuento de stock).",
+                                "result" to "ok",
                                 "timestamp" to nowMs
                             )
                         ).await()
@@ -7795,8 +7959,10 @@ class FirebaseRepository {
         if (treatment != null && !TreatmentPolicies.canRegisterAdministrations(treatment)) {
             return emptyList()
         }
-        val today = DateTimeUtils.getTodayString()
-        val medications = getTreatmentMedications(treatmentId)
+        val resolvedFamilyId = familyId.ifBlank { treatment?.familyId.orEmpty() }
+        val todayLocal = java.time.LocalDate.now()
+        val today = todayLocal.toString()
+        val medications = getTreatmentMedications(treatmentId, resolvedFamilyId)
         if (medications.isEmpty()) return emptyList()
 
         val medicationIds = medications.map { it.medicationId }
@@ -7806,59 +7972,55 @@ class FirebaseRepository {
             var query = db.collection("medication_log")
                 .whereEqualTo("fecha", today)
                 .whereEqualTo("treatmentId", treatmentId)
-                .whereEqualTo("familyId", familyId)
-            if (familyId.isBlank()) {
-                query = query.whereEqualTo("userId", uid)  // ← AÑADIR
+                .whereEqualTo("familyId", resolvedFamilyId)
+            if (resolvedFamilyId.isBlank()) {
+                query = query.whereEqualTo("userId", uid)
             }
             val loaded = query.get().await().toObjects(MedicationLog::class.java)
             backfillLogSnapshots(loaded)
             loaded
         } catch (e: Exception) {
-            Log.e("FirebaseRepo", "getOrCreateDailyTreatmentLogs query failed", e)
-            emptyList()
+            logFirestoreError(
+                "medication_log",
+                "getOrCreateDailyTreatmentLogs.query",
+                e,
+                "treatmentId=$treatmentId familyId=$resolvedFamilyId"
+            )
+            // Propagar el error evita asumir erróneamente que no existen tomas hoy y sobrescribir registros.
+            throw e
         }
 
-        val existingMedIds = existingLogs.map { it.medicationId }.toSet()
-        val newLogs = mutableListOf<MedicationLog>()
+        // Unificar planes de dosificación (`AdministrationPlan`) y horarios clásicos (`medication_schedule`)
+        // sin duplicar tomas ni alterar historiales existentes.
+        val allSchedules = getSchedulesForMedications(medicationIds, familyId = resolvedFamilyId)
+        val plansByMed = getAdministrationPlans(
+            treatmentId = treatmentId,
+            treatmentFamilyId = resolvedFamilyId
+        ).groupBy { it.medicationId }
 
-        val medsNeedingSchedules = medications.filter { it.medicationId !in existingMedIds }
-        val medIdsForSchedules = medsNeedingSchedules.map { it.medicationId }
-        val allSchedules = getSchedulesForMedications(medIdsForSchedules, familyId = familyId)
+        val newLogs = com.feliz.medfamilia.util.DailyTreatmentDosePlanner.planMissingDailyLogs(
+            date = todayLocal,
+            treatmentId = treatmentId,
+            familyId = resolvedFamilyId,
+            uid = uid,
+            medications = medications,
+            existingLogs = existingLogs,
+            schedulesByMed = allSchedules,
+            plansByMed = plansByMed
+        )
 
-        for (med in medsNeedingSchedules) {
-            val schedules = allSchedules[med.medicationId] ?: emptyList()
-            for (schedule in schedules) {
-                if (!com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(schedule, java.time.LocalDate.now())) continue
-                val logId = "${med.medicationId}_${schedule.scheduleId}_$today"
-                val log = MedicationLog(
-                    logId = logId,
-                    medicationId = med.medicationId,
-                    scheduleId = schedule.scheduleId,
-                    treatmentId = treatmentId,
-                    familyId = familyId,
-                    userId = uid,
-                    fecha = today,
-                    horaProgramada = schedule.horaProgramada,
-                    ventanaFin = schedule.ventanaFin,
-                    estado = "pendiente",
-                    medicationName = med.nombre,
-                    medicationType = med.tipo,
-                    scheduledAtMillis = com.feliz.medfamilia.util.DoseAutoClosurePolicy
-                        .computeScheduledAtMillis(today, schedule.horaProgramada) ?: 0L
-                )
-                newLogs.add(log)
-            }
-        }
-
-        if (newLogs.isNotEmpty()) {
-            // Un integrante de solo lectura o sin permisos de registro no debe fallar al consultar los horarios del día.
-            runCatching { saveLogs(newLogs) }
-                .onFailure { Log.w("FirebaseRepo", "saveLogs skipped/restricted for daily logs: ${it.message}") }
-        }
+        val merged = saveLogsIfAbsent(
+            candidates = newLogs,
+            existingLogs = existingLogs,
+            fecha = today,
+            familyId = resolvedFamilyId,
+            treatmentId = treatmentId,
+            uid = uid
+        )
 
         // Solo se muestran en la lista operativa los registros de medicamentos activos.
         // Los registros de medicamentos archivados permanecen en la base de datos para el historial.
-        return (existingLogs + newLogs)
+        return merged
             .filter { it.medicationId in medicationIds }
             .sortedBy { it.horaProgramada }
     }
@@ -8150,13 +8312,25 @@ class FirebaseRepository {
      */
     suspend fun syncDeviceReminders(context: Context) {
         try {
-            if (!SettingsManager.areNotificationsEnabled()) return
-            val medEnabled = SettingsManager.isNotifMedRemindersEnabled()
-            val treatEnabled = SettingsManager.isNotifTreatmentRemindersEnabled()
-            if (!medEnabled && !treatEnabled) return
+            val prefs = com.feliz.medfamilia.util.MedicationNotificationPolicy.currentPreferencesSnapshot()
+            val shouldSyncStandalone = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                .shouldScheduleMedicationSource(prefs, isTreatment = false)
+            val shouldSyncTreatments = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                .shouldScheduleMedicationSource(prefs, isTreatment = true)
+            if (!shouldSyncStandalone && !shouldSyncTreatments) {
+                NotificationHelper.cancelAllRegisteredMedicationAlarms(context)
+                return
+            }
 
-            val uid = getCurrentUserId() ?: return
+            val uid = getCurrentUserId() ?: run {
+                NotificationHelper.cancelAllRegisteredMedicationAlarms(context)
+                return
+            }
             val today = java.time.LocalDate.now()
+            val tomorrow = today.plusDays(1)
+            val targetDates = listOf(today, tomorrow)
+            val todayStr = today.toString()
+
             val families = runCatching { getUserFamilies() }.getOrDefault(emptyList())
             val familiesById = families.associateBy { it.familyId }
             val permsMap = runCatching { getAllMyFamilyPermissions() }.getOrDefault(emptyMap())
@@ -8166,7 +8340,50 @@ class FirebaseRepository {
                 }.awaitAll().toMap()
             }
 
-            if (medEnabled) {
+            // Cargar dosis ya resueltas hoy para no programar alarmas innecesarias tras tomas en otro dispositivo.
+            val resolvedTodayLogIds = mutableSetOf<String>()
+            val resolvedTodayKeys = mutableSetOf<String>()
+            val logScopes = buildList {
+                add("" to true)
+                families.forEach { fam ->
+                    val ctx = permsMap[fam.familyId]
+                    val canReadLogs = ctx != null && !ctx.isSuspended && (
+                        ctx.isPrimaryAdmin ||
+                            ctx.permissions.medViewHistory ||
+                            ctx.permissions.medView ||
+                            ctx.permissions.treatView
+                        )
+                    if (canReadLogs) add(fam.familyId to false)
+                }
+            }
+            logScopes.forEach { (fid, isPersonalScope) ->
+                runCatching {
+                    var q: Query = db.collection("medication_log")
+                        .whereEqualTo("familyId", fid)
+                        .whereEqualTo("fecha", todayStr)
+                    if (isPersonalScope) q = q.whereEqualTo("userId", uid)
+                    q.get().await().documents.forEach { doc ->
+                        val estado = doc.getString("estado")
+                        if (com.feliz.medfamilia.util.MedicationNotificationPolicy.isDoseAlreadyResolved(estado)) {
+                            val lid = doc.getString("logId").orEmpty().ifBlank { doc.id }
+                            if (lid.isNotBlank()) resolvedTodayLogIds += lid
+                            val treatId = doc.getString("treatmentId").orEmpty()
+                            val medId = doc.getString("medicationId").orEmpty()
+                            val normHora = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                                .normalizeHhMm(doc.getString("horaProgramada").orEmpty())
+                            if (medId.isNotBlank() && normHora.isNotBlank()) {
+                                resolvedTodayKeys += "$treatId|$medId|$normHora"
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    logFirestoreError("medication_log", "syncDeviceReminders.resolvedToday", err, "familyId=$fid")
+                }
+            }
+
+            val activeOccurrenceKeys = mutableSetOf<String>()
+
+            if (shouldSyncStandalone) {
                 val personalMeds = getMedications("paciente_principal", "")
                 val familyMeds = families.flatMap { fam ->
                     val ctx = permsMap[fam.familyId]
@@ -8180,29 +8397,49 @@ class FirebaseRepository {
                     familyIdByMedId = legacyMeds.associate { it.medicationId to it.familyId }
                 )
                 legacyMeds.forEach { med ->
-                    NotificationHelper.cancelAllAlarms(context, med.medicationId)
                     legacySchedules[med.medicationId].orEmpty()
-                        .filter {
-                            com.feliz.medfamilia.util.RecordVisibility.isActive(it) &&
-                                com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(it, today)
-                        }
+                        .filter { com.feliz.medfamilia.util.RecordVisibility.isActive(it) }
                         .forEach { schedule ->
-                            NotificationHelper.scheduleAllAlarms(
-                                context = context,
-                                medicationId = med.medicationId,
-                                medicationName = med.nombre,
-                                horaProgramada = schedule.horaProgramada,
-                                ventanaFin = schedule.ventanaFin,
-                                treatmentId = "",
-                                patientId = med.patientId.ifBlank { "paciente_principal" },
-                                familyId = med.familyId,
-                                scheduleKey = schedule.scheduleId
-                            )
+                            targetDates.forEach { date ->
+                                if (!com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(schedule, date)) {
+                                    return@forEach
+                                }
+                                val dateStr = date.toString()
+                                val detLogId = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                                    .buildDeterministicLogId(med.medicationId, schedule.scheduleId, dateStr)
+                                val normHora = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                                    .normalizeHhMm(schedule.horaProgramada)
+                                if (date == today && (
+                                        detLogId in resolvedTodayLogIds ||
+                                            "|${med.medicationId}|$normHora" in resolvedTodayKeys
+                                        )
+                                ) {
+                                    return@forEach
+                                }
+                                val doseQty = if (schedule.dosis > 0.0) schedule.dosis else med.dosisPorToma
+                                val doseUnit = med.dosisUnidad.ifBlank { med.dispenseUnit.ifBlank { med.tipo } }
+                                activeOccurrenceKeys += NotificationHelper.scheduleAllAlarms(
+                                    context = context,
+                                    medicationId = med.medicationId,
+                                    medicationName = med.nombre,
+                                    horaProgramada = schedule.horaProgramada,
+                                    ventanaFin = schedule.ventanaFin,
+                                    treatmentId = "",
+                                    patientId = med.patientId.ifBlank { "paciente_principal" },
+                                    familyId = med.familyId,
+                                    logId = detLogId,
+                                    scheduleKey = schedule.scheduleId,
+                                    targetDate = date,
+                                    skipPastTimes = true,
+                                    doseLabel = com.feliz.medfamilia.util.MedicationFormSpec.formatDoseQuantityLabel(doseQty, doseUnit),
+                                    minutesBefore = prefs.minutesBefore
+                                )
+                            }
                         }
                 }
             }
 
-            if (treatEnabled || medEnabled) {
+            if (shouldSyncTreatments) {
                 val allTreatments = getAllTreatments()
                 allTreatments.forEach { treatment ->
                     val meds = getTreatmentMedications(treatment.treatmentId, treatment.familyId)
@@ -8217,70 +8454,118 @@ class FirebaseRepository {
                         treatment = treatment,
                         uid = uid
                     )
-                    val suspendedToday = treatment.suspensions.any { period ->
-                        val from = TreatmentTimeCalculator.parseDate(period.fromDate) ?: return@any false
-                        val to = if (period.indefinite || period.toDate.isBlank()) null
-                        else TreatmentTimeCalculator.parseDate(period.toDate)
-                        !today.isBefore(from) && (to == null || !today.isAfter(to))
-                    }
-                    if (!canRemind || suspendedToday) {
-                        meds.forEach { m -> NotificationHelper.cancelAllAlarms(context, m.medicationId) }
-                        return@forEach
-                    }
+                    if (!canRemind) return@forEach
 
                     val schedulesMap = getSchedulesForMedications(meds.map { it.medicationId }, familyId = treatment.familyId)
-                    val plansMap = getAdministrationPlans(treatmentId = treatment.treatmentId)
+                    val plansMap = getAdministrationPlans(
+                        treatmentId = treatment.treatmentId,
+                        treatmentFamilyId = treatment.familyId
+                    )
+                        .filter { plan ->
+                            if (treatment.familyId.isBlank()) {
+                                plan.familyId.isBlank() && plan.userId == uid
+                            } else {
+                                plan.familyId == treatment.familyId
+                            }
+                        }
                         .groupBy { it.medicationId }
 
                     meds.forEach { med ->
-                        NotificationHelper.cancelAllAlarms(context, med.medicationId)
-                        val resolvedFid = treatment.familyId.ifBlank { med.familyId }
+                        val resolvedFid = treatment.familyId
                         val resolvedPatientId = treatment.patientId.ifBlank { "paciente_principal" }
                         val medPlans = plansMap[med.medicationId].orEmpty()
-                        if (medPlans.isNotEmpty()) {
-                            val slots = DoseScheduleResolver.resolveForDate(
-                                treatmentStatus = TreatmentStatus.ACTIVE,
-                                plans = medPlans,
-                                targetDate = today
-                            )
-                            slots.forEach { slot ->
-                                if (slot.time.isNotBlank()) {
-                                    NotificationHelper.scheduleAllAlarms(
-                                        context = context,
-                                        medicationId = med.medicationId,
-                                        medicationName = med.nombre,
-                                        horaProgramada = slot.time,
-                                        ventanaFin = slot.time,
-                                        treatmentId = treatment.treatmentId,
-                                        patientId = resolvedPatientId,
-                                        familyId = resolvedFid,
-                                        scheduleKey = "plan_${slot.time}"
-                                    )
-                                }
+                        targetDates.forEach { date ->
+                            if (!com.feliz.medfamilia.util.MedicationNotificationPolicy.isTreatmentActiveOnDate(treatment, date)) {
+                                return@forEach
                             }
-                        } else {
-                            schedulesMap[med.medicationId].orEmpty()
-                                .filter {
-                                    com.feliz.medfamilia.util.RecordVisibility.isActive(it) &&
-                                        com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(it, today)
+                            val dateStr = date.toString()
+                            if (medPlans.isNotEmpty()) {
+                                val slots = DoseScheduleResolver.resolveForDate(
+                                    treatmentStatus = TreatmentStatus.ACTIVE,
+                                    plans = medPlans,
+                                    targetDate = date
+                                )
+                                slots.forEach { slot ->
+                                    if (slot.time.isNotBlank()) {
+                                        val normHora = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                                            .normalizeHhMm(slot.time)
+                                        if (date == today &&
+                                            "${treatment.treatmentId}|${med.medicationId}|$normHora" in resolvedTodayKeys
+                                        ) {
+                                            return@forEach
+                                        }
+                                        val slotUnit = if (slot.unit == DoseUnit.OTHER && slot.customUnit.isNotBlank()) {
+                                            slot.customUnit
+                                        } else {
+                                            slot.unit.label
+                                        }
+                                        val planLogId = com.feliz.medfamilia.util.DailyTreatmentDosePlanner
+                                            .buildPlanLogId(med.medicationId, normHora, dateStr)
+                                        activeOccurrenceKeys += NotificationHelper.scheduleAllAlarms(
+                                            context = context,
+                                            medicationId = med.medicationId,
+                                            medicationName = med.nombre,
+                                            horaProgramada = slot.time,
+                                            ventanaFin = com.feliz.medfamilia.util.MedicationFormSpec.defaultWindowEnd(slot.time),
+                                            treatmentId = treatment.treatmentId,
+                                            patientId = resolvedPatientId,
+                                            familyId = resolvedFid,
+                                            logId = planLogId,
+                                            scheduleKey = com.feliz.medfamilia.util.DailyTreatmentDosePlanner.buildPlanScheduleKey(normHora),
+                                            targetDate = date,
+                                            skipPastTimes = true,
+                                            doseLabel = com.feliz.medfamilia.util.MedicationFormSpec.formatDoseQuantityLabel(slot.prescribedQuantity, slotUnit),
+                                            treatmentName = treatment.nombre,
+                                            minutesBefore = prefs.minutesBefore
+                                        )
+                                    }
                                 }
-                                .forEach { sched ->
-                                    NotificationHelper.scheduleAllAlarms(
-                                        context = context,
-                                        medicationId = med.medicationId,
-                                        medicationName = med.nombre,
-                                        horaProgramada = sched.horaProgramada,
-                                        ventanaFin = sched.ventanaFin,
-                                        treatmentId = treatment.treatmentId,
-                                        patientId = resolvedPatientId,
-                                        familyId = resolvedFid,
-                                        scheduleKey = sched.scheduleId
-                                    )
-                                }
+                            } else {
+                                schedulesMap[med.medicationId].orEmpty()
+                                    .filter {
+                                        com.feliz.medfamilia.util.RecordVisibility.isActive(it) &&
+                                            com.feliz.medfamilia.util.MedicationFormSpec.shouldRemindOnDate(it, date)
+                                    }
+                                    .forEach { sched ->
+                                        val detLogId = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                                            .buildDeterministicLogId(med.medicationId, sched.scheduleId, dateStr)
+                                        val normHora = com.feliz.medfamilia.util.MedicationNotificationPolicy
+                                            .normalizeHhMm(sched.horaProgramada)
+                                        if (date == today && (
+                                                detLogId in resolvedTodayLogIds ||
+                                                    "${treatment.treatmentId}|${med.medicationId}|$normHora" in resolvedTodayKeys
+                                                )
+                                        ) {
+                                            return@forEach
+                                        }
+                                        val doseQty = if (sched.dosis > 0.0) sched.dosis else if (med.dosis > 0.0) med.dosis else med.cantidadPorToma
+                                        val doseUnit = med.dosisUnidad.ifBlank { med.dispenseUnit.ifBlank { med.tipo } }
+                                        activeOccurrenceKeys += NotificationHelper.scheduleAllAlarms(
+                                            context = context,
+                                            medicationId = med.medicationId,
+                                            medicationName = med.nombre,
+                                            horaProgramada = sched.horaProgramada,
+                                            ventanaFin = sched.ventanaFin,
+                                            treatmentId = treatment.treatmentId,
+                                            patientId = resolvedPatientId,
+                                            familyId = resolvedFid,
+                                            logId = detLogId,
+                                            scheduleKey = sched.scheduleId,
+                                            targetDate = date,
+                                            skipPastTimes = true,
+                                            doseLabel = com.feliz.medfamilia.util.MedicationFormSpec.formatDoseQuantityLabel(doseQty, doseUnit),
+                                            treatmentName = treatment.nombre,
+                                            minutesBefore = prefs.minutesBefore
+                                        )
+                                    }
+                            }
                         }
                     }
                 }
             }
+
+            // Elimina únicamente alarmas obsoletas sin cancelar tomas vigentes de otros tratamientos u horas.
+            NotificationHelper.pruneStaleAlarms(context, activeOccurrenceKeys)
         } catch (e: Exception) {
             Log.e("FirebaseRepo", "syncDeviceReminders failed", e)
         }
@@ -8653,10 +8938,25 @@ class FirebaseRepository {
 
             val merged = LinkedHashMap<String, com.feliz.medfamilia.data.model.AdministrationPlan>()
 
-            val ownSnap = applyCommonFilters(
-                db.collection("administration_plans").whereEqualTo("userId", uid)
-            ).get().await()
-            ownSnap.documents.forEach { doc ->
+            val ownSnap = runCatching {
+                var ownQuery = applyCommonFilters(
+                    db.collection("administration_plans").whereEqualTo("userId", uid)
+                )
+                if (treatmentFamilyId.isBlank()) {
+                    ownQuery = ownQuery.whereEqualTo("familyId", "")
+                } else {
+                    ownQuery = ownQuery.whereEqualTo("familyId", treatmentFamilyId)
+                }
+                ownQuery.get().await()
+            }.onFailure { err ->
+                logFirestoreError(
+                    "administration_plans",
+                    "getAdministrationPlans.own",
+                    err,
+                    "treatmentId=${treatmentId.orEmpty()} familyId=$treatmentFamilyId"
+                )
+            }.getOrNull()
+            ownSnap?.documents?.forEach { doc ->
                 doc.toObject(com.feliz.medfamilia.data.model.AdministrationPlan::class.java)
                     ?.copy(planId = doc.id)
                     ?.let { merged[it.planId] = it }
@@ -8672,19 +8972,34 @@ class FirebaseRepository {
                             ?.copy(planId = doc.id)
                             ?.let { merged[it.planId] = it }
                     }
+                }.onFailure { err ->
+                    logFirestoreError(
+                        "administration_plans",
+                        "getAdministrationPlans.family",
+                        err,
+                        "treatmentId=${treatmentId.orEmpty()} familyId=$treatmentFamilyId"
+                    )
                 }
-            }
-
-            if (!treatmentId.isNullOrBlank()) {
+            } else if (!treatmentId.isNullOrBlank()) {
+                // Solo consultar sin familyId si el tratamiento es propio (no conocido como familiar)
                 runCatching {
                     val treatSnap = applyCommonFilters(
-                        db.collection("administration_plans").whereEqualTo("treatmentId", treatmentId)
+                        db.collection("administration_plans")
+                            .whereEqualTo("treatmentId", treatmentId)
+                            .whereEqualTo("userId", uid)
                     ).get().await()
                     treatSnap.documents.forEach { doc ->
                         doc.toObject(com.feliz.medfamilia.data.model.AdministrationPlan::class.java)
                             ?.copy(planId = doc.id)
                             ?.let { merged[it.planId] = it }
                     }
+                }.onFailure { err ->
+                    logFirestoreError(
+                        "administration_plans",
+                        "getAdministrationPlans.treatmentPersonal",
+                        err,
+                        "treatmentId=$treatmentId"
+                    )
                 }
             }
 

@@ -33,12 +33,13 @@ object NotificationHistory {
         medicationId: String = "",
         patientId: String = "",
         logId: String = "",
-        appointmentId: String = ""
+        appointmentId: String = "",
+        id: String = UUID.randomUUID().toString()
     ) {
         val now = DateTimeUtils.getCurrentTimeString()
         val today = DateTimeUtils.getTodayString()
         val notification = AppNotification(
-            id = UUID.randomUUID().toString(),
+            id = id.ifBlank { UUID.randomUUID().toString() },
             userId = userId,
             familyId = familyId,
             treatmentId = treatmentId,
@@ -92,5 +93,10 @@ object NotificationHistory {
             it.id !in remoteIds && (nowMillis - it.createdAt) in 0L..20_000L
         }
         publish(list + freshLocalOnly)
+    }
+
+    fun mergeRemote(remoteItems: List<AppNotification>) {
+        if (remoteItems.isEmpty()) return
+        publish(_notifications.value + remoteItems)
     }
 }

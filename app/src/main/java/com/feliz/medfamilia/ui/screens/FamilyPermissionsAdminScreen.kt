@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -804,7 +805,10 @@ fun FamilyPermissionsAdminScreen(
                             )
                         }
                     } else {
-                        items(filtered, key = { it.auditId }) { log ->
+                        itemsIndexed(
+                            items = filtered,
+                            key = { index, log -> com.feliz.medfamilia.util.AuditLogParser.uniqueListKey(log, index) }
+                        ) { _, log ->
                             Card(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()

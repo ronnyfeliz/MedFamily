@@ -17,6 +17,7 @@ import com.feliz.medfamilia.R
 import com.feliz.medfamilia.data.repository.FirebaseRepository
 import com.feliz.medfamilia.data.model.*
 import com.feliz.medfamilia.util.ChatMessageNotifier
+import com.feliz.medfamilia.util.FamilyMedicationNotifier
 import com.feliz.medfamilia.util.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,7 @@ class MedicationForegroundService : Service() {
         }
         scheduleAlarms()
         ChatMessageNotifier.startMonitor(applicationContext)
+        FamilyMedicationNotifier.startMonitor(applicationContext)
         return START_STICKY
     }
 

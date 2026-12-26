@@ -41,7 +41,8 @@ object NotificationCenterEngine {
 
     private val treatmentTypes = setOf(
         "treatment",
-        "treatment_update"
+        "treatment_update",
+        "treatment_completed"
     )
 
     private val therapyTypes = setOf(

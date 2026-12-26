@@ -309,6 +309,91 @@ service cloud.firestore {
         );
     }
 
+    // Helpers compactos de una sola consulta (evitan exceder 1000 expresiones AST)
+    function memAnyShareEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('treatApproveRequests', false) == true ||
+             mem.permissions.get('familyManagePermissions', false) == true ||
+             mem.permissions.get('treatLinkToFamily', false) == true)
+          : (r in ['admin', 'cuidador'])
+      );
+    }
+
+    function hasAnySharePermV2(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) &&
+            memAnyShareEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function memAnyScheduleEval(mem, allowDelete) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('medEditSchedulesAndDoses', false) == true ||
+             mem.permissions.get('medScheduleReminders', false) == true ||
+             (allowDelete && mem.permissions.get('medDelete', false) == true))
+          : (r == 'admin' || (!allowDelete && r == 'cuidador'))
+      );
+    }
+
+    function hasAnySchedulePerm(familyId, allowDelete) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) &&
+            memAnyScheduleEval(memberData(familyId, request.auth.uid), allowDelete))
+        );
+    }
+
+    function memLockCreateEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('medCreate', false) == true ||
+             mem.permissions.get('stockCreateProduct', false) == true ||
+             mem.permissions.get('treatCreate', false) == true ||
+             mem.permissions.get('treatEdit', false) == true ||
+             mem.permissions.get('treatLinkToFamily', false) == true ||
+             mem.permissions.get('treatApproveRequests', false) == true ||
+             mem.permissions.get('medDelete', false) == true ||
+             mem.permissions.get('stockDeleteProduct', false) == true)
+          : (r in ['admin', 'cuidador'])
+      );
+    }
+
+    function memMedMetaEditEval(mem) {
+      let r = memRole(mem);
+      return !isMemberSuspended(mem) && (
+        ('permissions' in mem && mem.permissions is map)
+          ? (mem.permissions.get('medEdit', false) == true ||
+             mem.permissions.get('stockEditProduct', false) == true)
+          : (r in ['admin', 'cuidador'])
+      );
+    }
+
+    function hasMedMetaEditPerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) &&
+            memMedMetaEditEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
+    function hasLockCreatePerm(familyId) {
+      return isSignedIn() && !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) ||
+          (memberExists(familyId, request.auth.uid) &&
+            memLockCreateEval(memberData(familyId, request.auth.uid)))
+        );
+    }
+
     function memNotifCreateEval(mem) {
       let r = memRole(mem);
       return !isMemberSuspended(mem) && (
@@ -489,9 +574,28 @@ service cloud.firestore {
 
     // Un administrador puede limpiar la relacion de registros historicos de un
     // tratamiento que ya quedo privado, sin acceder a su contenido.
+    function memCanAdminDetach(mem) {
+      return !isMemberSuspended(mem) && (
+        memRole(mem) == 'admin' ||
+        ('permissions' in mem && mem.permissions is map &&
+          mem.permissions.get('familyManageMembers', false) == true)
+      );
+    }
+
+    function canAdminDetachFamilyTreatment(familyId) {
+      return isSignedIn() &&
+        !isPersonal(familyId) &&
+        exists(/databases/$(database)/documents/families/$(familyId)) && (
+          famIsPrimaryData(familyData(familyId)) || (
+            memberExists(familyId, request.auth.uid) &&
+            memCanAdminDetach(memberData(familyId, request.auth.uid))
+          )
+        );
+    }
+
     function privateTreatmentRecordsCleanup(treatmentId, familyId) {
       return isSignedIn() && treatmentExists(treatmentId) && familyId != "" &&
-        isCuidador(familyId) &&
+        canAdminDetachFamilyTreatment(familyId) &&
         (!('familyId' in treatmentData(treatmentId)) ||
           treatmentData(treatmentId).familyId == "");
     }
@@ -924,7 +1028,9 @@ service cloud.firestore {
         (
           (
             (
-              isPersonal(resource.data.familyId) && treatmentOwner(resource.data) && (
+              isPersonal(resource.data.familyId) &&
+              request.resource.data.familyId == resource.data.familyId &&
+              treatmentOwner(resource.data) && (
                 !(resource.data.estado in ['Finalizado', 'Completado']) ||
                 (request.resource.data.estado == 'Activo' && request.resource.data.reopenedBy == request.auth.uid) ||
                 request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedFromEstado', 'deletedAt', 'deletedBy'])
@@ -945,6 +1051,7 @@ service cloud.firestore {
             ) ||
             (
               !isPersonal(resource.data.familyId) &&
+              request.resource.data.familyId == resource.data.familyId &&
               (resource.data.estado in ['Finalizado', 'Completado']) &&
               (
                 (request.resource.data.estado == 'Activo' && hasPerm(resource.data.familyId, 'treatFinalize')) ||
@@ -1025,9 +1132,15 @@ service cloud.firestore {
           request.resource.data.familyId == ""
         ) ||
         (
-          isCuidador(resource.data.familyId) &&
+          canAdminDetachFamilyTreatment(resource.data.familyId) &&
           onlyDetachFieldsChanged() &&
-          request.resource.data.familyId == ""
+          request.resource.data.familyId == "" &&
+          (!('createdBy' in resource.data) ||
+            resource.data.createdBy == "" ||
+            request.resource.data.createdBy == resource.data.createdBy) &&
+          (!('ownerId' in resource.data) ||
+            resource.data.ownerId == "" ||
+            request.resource.data.ownerId == resource.data.ownerId)
         )
       );
       
@@ -1037,35 +1150,181 @@ service cloud.firestore {
 
     // ==================== MEDICATION LOG ====================
     match /medication_log/{logId} {
-      function memHasMedLogKey(mem, k, isWriterFallback) {
-        return ('permissions' in mem && mem.permissions is map && k in mem.permissions)
-          ? mem.permissions[k] == true
-          : isWriterFallback;
+      // Helpers locales compactos: evitan re-evaluaciones anidadas de familyData/memberData/treatmentData
+      // para mantenerse holgadamente bajo el limite de 1000 expresiones de Firestore Rules.
+      function medLogIsPrimary(fam) {
+        return fam.get('createdBy', '') == request.auth.uid ||
+          fam.get('ownerId', '') == request.auth.uid;
       }
 
-      function memMedLogEval(mem, targetEstado, prevEstado) {
-        let isWriter = memRole(mem) in ['admin', 'cuidador'];
-        let canTaken = memHasMedLogKey(mem, 'medMarkTaken', isWriter);
-        let canNotTaken = memHasMedLogKey(mem, 'medMarkNotTaken', isWriter);
-        let canRevert = memHasMedLogKey(mem, 'medRevertAdministration', isWriter);
-        let canCreatePend = canTaken || canNotTaken || canRevert ||
-          memHasMedLogKey(mem, 'medCreate', isWriter) ||
-          memHasMedLogKey(mem, 'medEditSchedulesAndDoses', isWriter);
-        return !isMemberSuspended(mem) && (
-          (targetEstado == 'tomado' && prevEstado in ['pendiente', ''] && canTaken) ||
-          (targetEstado in ['olvidado', 'no_tomado'] && prevEstado in ['pendiente', ''] && canNotTaken) ||
-          ((prevEstado in ['tomado', 'olvidado', 'no_tomado'] || targetEstado == 'pendiente') && canRevert) ||
-          (targetEstado == 'pendiente' && prevEstado == '' && canCreatePend)
+      function medLogIsOwnerOnly(fam) {
+        let oid = fam.get('ownerId', '');
+        return ((oid is string && oid != '') ? oid : fam.get('createdBy', '')) == request.auth.uid;
+      }
+
+      function medLogIsTreatOwner(t) {
+        let o = t.get('ownerId', '');
+        let c = t.get('createdBy', '');
+        return (o is string && o != '')
+          ? o == request.auth.uid
+          : ((c is string && c != '') ? c == request.auth.uid : t.get('userId', '') == request.auth.uid);
+      }
+
+      function medLogOwnsTreatId(tid) {
+        return tid != "" &&
+          exists(/databases/$(database)/documents/treatments/$(tid)) &&
+          medLogIsTreatOwner(get(/databases/$(database)/documents/treatments/$(tid)).data);
+      }
+
+      function medLogMemActive(m) {
+        let su = m.get('suspendedUntil', 0);
+        return m.get('permissionsSuspended', false) != true ||
+          (!(su in [null, 0]) && (!(su is number) || request.time.toMillis() >= su));
+      }
+
+      function medLogPermMap(m) {
+        let p = m.get('permissions', null);
+        return p is map ? p : {};
+      }
+
+      function medLogCanReadMem(fid) {
+        let m = get(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)).data;
+        return medLogMemActive(m) && (
+          !('permissions' in m && m.permissions is map) ||
+          m.permissions.get('medViewHistory', true) == true ||
+          m.permissions.get('medView', true) == true ||
+          m.permissions.get('treatView', true) == true
         );
       }
 
-      function canWriteMedLogState(fid, targetEstado, prevEstado) {
-        return isPersonal(fid) || (
-          exists(/databases/$(database)/documents/families/$(fid)) && (
-            famIsPrimaryData(familyData(fid)) ||
-            (memberExists(fid, request.auth.uid) &&
-              memMedLogEval(memberData(fid, request.auth.uid), targetEstado, prevEstado))
+      function medLogCanReadData(data) {
+        let fid = data.familyId;
+        return (isPersonal(fid) && data.userId == request.auth.uid) ||
+          (!isPersonal(fid) && exists(/databases/$(database)/documents/families/$(fid)) && (
+            medLogIsPrimary(get(/databases/$(database)/documents/families/$(fid)).data) || (
+              exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+              medLogCanReadMem(fid)
+            )
+          )) ||
+          medLogOwnsTreatId(data.treatmentId);
+      }
+
+      function medLogPermsAllowCreate(p, w) {
+        return p.get('medMarkTaken', w) == true ||
+          p.get('medMarkNotTaken', w) == true ||
+          p.get('medRevertAdministration', w) == true ||
+          p.get('medCreate', w) == true ||
+          p.get('medEditSchedulesAndDoses', w) == true;
+      }
+
+      function medLogCanCreateMem(fid) {
+        let m = get(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)).data;
+        let w = m.get('role', '') in ['admin', 'cuidador'];
+        return medLogMemActive(m) && (
+          ('permissions' in m && m.permissions is map)
+            ? medLogPermsAllowCreate(m.permissions, w)
+            : w
+        );
+      }
+
+      function medLogUpdateKey(targetEstado, prevEstado) {
+        return (targetEstado == 'tomado' && prevEstado in ['pendiente', '']) ? 'medMarkTaken'
+          : ((targetEstado in ['olvidado', 'no_tomado'] && prevEstado in ['pendiente', '']) ? 'medMarkNotTaken'
+          : ((prevEstado in ['tomado', 'olvidado', 'no_tomado'] || targetEstado == 'pendiente') ? 'medRevertAdministration' : ''));
+      }
+
+      function medLogCanUpdateMem(fid, targetEstado, prevEstado) {
+        let m = get(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)).data;
+        let k = medLogUpdateKey(targetEstado, prevEstado);
+        let w = m.get('role', '') in ['admin', 'cuidador'];
+        return k != '' && medLogMemActive(m) && (
+          ('permissions' in m && m.permissions is map) ? m.permissions.get(k, w) == true : w
+        );
+      }
+
+      function medLogCanCreateFam(fid) {
+        return exists(/databases/$(database)/documents/families/$(fid)) && (
+          medLogIsPrimary(get(/databases/$(database)/documents/families/$(fid)).data) || (
+            exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+            medLogCanCreateMem(fid)
           )
+        );
+      }
+
+      function medLogCanUpdateFam(fid, targetEstado, prevEstado) {
+        return exists(/databases/$(database)/documents/families/$(fid)) && (
+          medLogIsPrimary(get(/databases/$(database)/documents/families/$(fid)).data) || (
+            exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+            medLogCanUpdateMem(fid, targetEstado, prevEstado)
+          )
+        );
+      }
+
+      function medLogCanAdminDetachMem(fid) {
+        let m = get(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)).data;
+        return medLogMemActive(m) && (
+          m.get('role', '') == 'admin' ||
+          medLogPermMap(m).get('familyManageMembers', false) == true
+        );
+      }
+
+      function medLogCanShareMem(fid) {
+        let m = get(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)).data;
+        let hasMap = 'permissions' in m && m.permissions is map;
+        return medLogMemActive(m) && (
+          hasMap
+            ? (m.permissions.get('treatApproveRequests', false) == true ||
+               m.permissions.get('familyManagePermissions', false) == true ||
+               m.permissions.get('treatLinkToFamily', false) == true)
+            : (m.get('role', '') in ['admin', 'cuidador'])
+        );
+      }
+
+      function medLogCanCleanupToPersonal(res) {
+        let fid = res.familyId;
+        let tid = res.treatmentId;
+        let famDeletedOk = fid != "" &&
+          exists(/databases/$(database)/documents/families/$(fid)) &&
+          get(/databases/$(database)/documents/families/$(fid)).data.get('deleted', false) == true &&
+          medLogIsOwnerOnly(get(/databases/$(database)/documents/families/$(fid)).data);
+        let treatPrivate = tid != "" &&
+          exists(/databases/$(database)/documents/treatments/$(tid)) &&
+          isPersonal(get(/databases/$(database)/documents/treatments/$(tid)).data.get('familyId', ''));
+        return famDeletedOk || (
+          treatPrivate && (
+            medLogIsTreatOwner(get(/databases/$(database)/documents/treatments/$(tid)).data) || (
+              !isPersonal(fid) &&
+              exists(/databases/$(database)/documents/families/$(fid)) && (
+                medLogIsPrimary(get(/databases/$(database)/documents/families/$(fid)).data) || (
+                  exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+                  medLogCanAdminDetachMem(fid)
+                )
+              )
+            )
+          )
+        );
+      }
+
+      function medLogCanShareToFamily(res, req) {
+        let fid = req.familyId;
+        let tid = res.treatmentId;
+        return isPersonal(res.familyId) &&
+          res.get('estado', '') == 'pendiente' &&
+          tid != "" &&
+          exists(/databases/$(database)/documents/treatments/$(tid)) &&
+          get(/databases/$(database)/documents/treatments/$(tid)).data.get('familyId', '') == fid &&
+          exists(/databases/$(database)/documents/families/$(fid)) && (
+            medLogIsPrimary(get(/databases/$(database)/documents/families/$(fid)).data) || (
+              exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid)) &&
+              medLogCanShareMem(fid)
+            )
+          );
+      }
+
+      function medLogTreatmentActive(tid) {
+        return tid == "" || (
+          exists(/databases/$(database)/documents/treatments/$(tid)) &&
+          get(/databases/$(database)/documents/treatments/$(tid)).data.get('estado', 'Activo') == 'Activo'
         );
       }
 
@@ -1113,30 +1372,19 @@ service cloud.firestore {
 
       function medLogAutoCloseOk(res, req) {
         let s = medLogSchedMs(res);
-        let famId = res.familyId;
-        let canClose = isPersonal(famId)
-          ? (
-              res.userId == request.auth.uid ||
-              (res.treatmentId != "" && treatmentOwner(treatmentData(res.treatmentId)))
-            )
-          : (
-              exists(/databases/$(database)/documents/families/$(famId)) && (
-                famIsPrimaryData(familyData(famId)) ||
-                (memberExists(famId, request.auth.uid) &&
-                  memMedLogEval(memberData(famId, request.auth.uid), 'pendiente', ''))
-              )
-            );
-        return s >= medLogActivationMs() &&
-          request.time.toMillis() >= s + 86400000 &&
-          res.estado == 'pendiente' &&
+        return res.estado == 'pendiente' &&
           req.estado == 'olvidado' &&
-          req.missedSource == 'AUTO_24H' &&
-          req.razon in ['Automático: no se registró en 24 h', 'Automático: medicamento agotado'] &&
+          req.get('missedSource', '') == 'AUTO_24H' &&
+          s >= medLogActivationMs() &&
+          request.time.toMillis() >= s + 86400000 &&
+          req.get('razon', '') in ['Automático: no se registró en 24 h', 'Automático: medicamento agotado'] &&
           req.get('horaReal', null) == null &&
           req.get('fueraDeHorario', false) == false &&
           req.get('stockDeducted', 0) == 0 &&
           req.diff(res).affectedKeys().hasOnly(['estado', 'razon', 'missedSource', 'autoClosedAtMillis', 'autoClosedBy', 'stockDeducted']) &&
-          canClose;
+          (isPersonal(res.familyId)
+            ? (res.userId == request.auth.uid || medLogOwnsTreatId(res.treatmentId))
+            : medLogCanCreateFam(res.familyId));
       }
 
       function medLogHasNonBlankText(val) {
@@ -1147,17 +1395,14 @@ service cloud.firestore {
         let offSchedOk = req.get('estado', '') != 'tomado' ||
           req.get('fueraDeHorario', false) != true ||
           medLogHasNonBlankText(req.get('razon', ''));
-        let isDirectFlip = (res.estado == 'tomado' && req.get('estado', '') in ['olvidado', 'no_tomado', 'no tomado']) ||
+        let isRev = (res.estado == 'tomado' && req.get('estado', '') in ['olvidado', 'no_tomado', 'no tomado']) ||
           (res.estado in ['olvidado', 'no_tomado', 'no tomado'] && req.get('estado', '') == 'tomado');
-        let isRevToPending = res.estado in ['tomado', 'olvidado', 'no_tomado', 'no tomado'] &&
-          req.get('estado', '') == 'pendiente';
-        let prevRevMs = ('lastReversalAtMillis' in res && res.lastReversalAtMillis is int) ? res.lastReversalAtMillis : 0;
-        let nextRevMs = ('lastReversalAtMillis' in req && req.lastReversalAtMillis is int) ? req.lastReversalAtMillis : 0;
-        let revOk = !isRevToPending || (
-          medLogHasNonBlankText(req.get('lastReversalReason', '')) &&
-          nextRevMs > 0 && nextRevMs != prevRevMs
-        );
-        return offSchedOk && !isDirectFlip && revOk;
+        return offSchedOk && (!isRev || medLogHasNonBlankText(req.get('lastReversalReason', '')));
+      }
+
+      function medLogInvLinkMatches(medId, reqInvId) {
+        let expectedInv = medicationTreatmentData(medId).get('inventoryItemId', '');
+        return expectedInv == '' || reqInvId == expectedInv;
       }
 
       function medLogInvLinkOk(res, req) {
@@ -1168,102 +1413,94 @@ service cloud.firestore {
           res.get('estado', '') != 'tomado';
         return !isTakeFromTreat ||
           !treatmentMedicationDocExists(medId) ||
-          medicationTreatmentData(medId).get('inventoryItemId', '') == '' ||
-          req.get('inventoryItemId', '') == medicationTreatmentData(medId).get('inventoryItemId', '');
+          medLogInvLinkMatches(medId, req.get('inventoryItemId', ''));
       }
 
+      function medLogStockStatusOk(req) {
+        let st = req.get('stockUpdateStatus', '');
+        return st in ['', 'DEDUCTED', 'NOT_UPDATED_PRIVATE_INVENTORY', 'NOT_UPDATED_NO_STOCK', 'NOT_UPDATED_DISABLED'] &&
+          (st != 'DEDUCTED' || (req.get('stockDeducted', 0) is number && req.get('stockDeducted', 0) > 0)) &&
+          (!(st in ['NOT_UPDATED_PRIVATE_INVENTORY', 'NOT_UPDATED_NO_STOCK', 'NOT_UPDATED_DISABLED']) ||
+            req.get('stockDeducted', 0) == 0);
+      }
 
+      function medLogReversalFieldsUntouched(res, req) {
+        return !req.diff(res).affectedKeys().hasAny([
+          'lastReversalReason', 'lastReversalByUid', 'lastReversalByName',
+          'lastReversalAtMillis', 'lastReversalFromState', 'lastReversalToState'
+        ]);
+      }
 
-      allow read: if isSignedIn() && (
-        (!isPersonal(resource.data.familyId) && (hasViewPerm(resource.data.familyId, 'medViewHistory') || hasViewPerm(resource.data.familyId, 'medView') || hasViewPerm(resource.data.familyId, 'treatView'))) ||
-        (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
-        (resource.data.treatmentId != "" && treatmentOwner(treatmentData(resource.data.treatmentId)))
+      function medLogCanWritePersonal(res, req) {
+        return (
+          res.userId == request.auth.uid || medLogOwnsTreatId(res.treatmentId)
+        ) && (
+          req.userId == request.auth.uid || medLogOwnsTreatId(req.treatmentId)
+        );
+      }
+
+      // get permite resource == null unicamente para que runTransaction verifique existencia antes de crear
+      // sin exponer datos ni habilitar enumeracion por consultas list.
+      allow get: if isSignedIn() && (
+        resource == null ||
+        medLogCanReadData(resource.data)
       );
-      
+      allow list: if isSignedIn() && medLogCanReadData(resource.data);
+
       allow create: if isSignedIn() &&
         request.resource.data.get('estado', '') == 'pendiente' &&
         request.resource.data.get('missedSource', '') != 'AUTO_24H' &&
         medLogMatchesFechaHora(request.resource.data) && (
         (
           !isPersonal(request.resource.data.familyId) &&
-          canWriteMedLogState(request.resource.data.familyId, request.resource.data.estado, '')
+          medLogCanCreateFam(request.resource.data.familyId)
         ) ||
         (
           isPersonal(request.resource.data.familyId) && (
             request.resource.data.userId == request.auth.uid ||
-            (request.resource.data.treatmentId != "" &&
-              treatmentOwner(treatmentData(request.resource.data.treatmentId)))
+            medLogOwnsTreatId(request.resource.data.treatmentId)
           )
         )
-      ) && (
-        request.resource.data.treatmentId == "" ||
-        treatmentIsActive(request.resource.data.treatmentId)
-      );
+      ) && medLogTreatmentActive(request.resource.data.treatmentId);
+
       allow update: if isSignedIn() && (
         (
-          medLogWithin24h(resource.data) &&
-          medLogSchedMs(request.resource.data) == medLogSchedMs(resource.data) &&
-          request.resource.data.get('fecha', '') == resource.data.get('fecha', '') &&
-          request.resource.data.get('horaProgramada', '') == resource.data.get('horaProgramada', '') &&
-          request.resource.data.get('missedSource', '') != 'AUTO_24H' &&
-          medLogJustificationOk(resource.data, request.resource.data) &&
-          medLogInvLinkOk(resource.data, request.resource.data) && (
-            (
-              !isPersonal(request.resource.data.familyId) &&
-              request.resource.data.familyId == resource.data.familyId &&
-              canWriteMedLogState(request.resource.data.familyId, request.resource.data.estado, resource.data.estado)
-            ) ||
-            (
-              isPersonal(request.resource.data.familyId) &&
-              !(resource.data.estado == 'tomado' && request.resource.data.estado == 'tomado') &&
-              (
-                resource.data.userId == request.auth.uid ||
-                (resource.data.treatmentId != "" &&
-                  treatmentOwner(treatmentData(resource.data.treatmentId)))
-              ) && (
-                request.resource.data.userId == request.auth.uid ||
-                (request.resource.data.treatmentId != "" &&
-                  treatmentOwner(treatmentData(request.resource.data.treatmentId)))
-              )
-            )
-          ) && (
-            request.resource.data.treatmentId == "" ||
-            treatmentIsActive(request.resource.data.treatmentId)
+          request.resource.data.familyId != resource.data.familyId &&
+          onlyFamilyFieldChanged() && (
+            (isPersonal(request.resource.data.familyId) && medLogCanCleanupToPersonal(resource.data)) ||
+            (!isPersonal(request.resource.data.familyId) && medLogCanShareToFamily(resource.data, request.resource.data))
           )
-        ) ||
-        medLogAutoCloseOk(resource.data, request.resource.data) || (
-          familyDeletionCleanup(resource.data.familyId) &&
-          onlyFamilyFieldChanged()
         ) || (
-          treatmentUnlinkCleanup(resource.data.treatmentId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          isPersonal(resource.data.familyId) &&
-          !isPersonal(request.resource.data.familyId) &&
-          resource.data.get('estado', '') == 'pendiente' &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId']) &&
-          resource.data.treatmentId != "" &&
-          treatmentExists(resource.data.treatmentId) &&
-          treatmentData(resource.data.treatmentId).familyId == request.resource.data.familyId &&
-          (
-            isPrimaryFamilyAdmin(request.resource.data.familyId) ||
-            hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
-            hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
-            hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+          request.resource.data.familyId == resource.data.familyId && (
+            (
+              request.resource.data.get('missedSource', '') != 'AUTO_24H' &&
+              !(resource.data.estado == 'tomado' && request.resource.data.estado == 'tomado') &&
+              request.resource.data.get('fecha', '') == resource.data.get('fecha', '') &&
+              request.resource.data.get('horaProgramada', '') == resource.data.get('horaProgramada', '') &&
+              medLogSchedMs(request.resource.data) == medLogSchedMs(resource.data) &&
+              medLogWithin24h(resource.data) &&
+              (!(resource.data.get('estado', '') == 'pendiente' && request.resource.data.get('estado', '') == 'pendiente') ||
+                medLogReversalFieldsUntouched(resource.data, request.resource.data)) &&
+              medLogStockStatusOk(request.resource.data) &&
+              medLogJustificationOk(resource.data, request.resource.data) && (
+                (!isPersonal(request.resource.data.familyId) && medLogCanUpdateFam(request.resource.data.familyId, request.resource.data.estado, resource.data.estado)) ||
+                (isPersonal(request.resource.data.familyId) && medLogCanWritePersonal(resource.data, request.resource.data))
+              ) &&
+              medLogTreatmentActive(request.resource.data.treatmentId) &&
+              medLogInvLinkOk(resource.data, request.resource.data)
+            ) ||
+            medLogAutoCloseOk(resource.data, request.resource.data)
           )
         )
       );
+
       allow delete: if isSignedIn() &&
         resource.data.get('estado', '') == 'pendiente' &&
         medLogHasValidSched(resource.data) &&
         resource.data.scheduledAtMillis > request.time.toMillis() && (
           (!isPersonal(resource.data.familyId) && hasPerm(resource.data.familyId, 'medDelete')) ||
           (isPersonal(resource.data.familyId) && resource.data.userId == request.auth.uid) ||
-          (isPersonal(resource.data.familyId) && resource.data.treatmentId != "" &&
-            treatmentOwner(treatmentData(resource.data.treatmentId)))
+          (isPersonal(resource.data.familyId) && medLogOwnsTreatId(resource.data.treatmentId))
         );
     }
 
@@ -1284,31 +1521,48 @@ service cloud.firestore {
         (isPersonal(request.resource.data.familyId) && isOwner(request.resource.data.userId)) ||
         hasStockCreatePerm(request.resource.data.familyId)
       ) &&
+        (!('scopePolicyVersion' in request.resource.data) || request.resource.data.scopePolicyVersion == 2) &&
         (!('stockCantidad' in request.resource.data) || request.resource.data.stockCantidad >= 0) && (
           !treatmentMedicationDocExists(medicationId) ||
           medicationTreatmentData(medicationId).get('inventoryItemId', '') == '' ||
           ('updatedAt' in request.resource.data && request.resource.data.updatedAt is int && request.resource.data.updatedAt > 0)
         );
       allow update: if isSignedIn() &&
+        request.resource.data.get('scopePolicyVersion', 0) == resource.data.get('scopePolicyVersion', 0) &&
         (!('stockCantidad' in request.resource.data) || request.resource.data.stockCantidad >= 0) &&
         medStockWriteRequiresFreshTimestamp(resource.data, request.resource.data) &&
         !(resource.data.get('activo', true) == true &&
           request.resource.data.get('activo', true) == true &&
           request.resource.data.diff(resource.data).affectedKeys().hasAny(['deletedAt', 'deletedBy'])) && (
         (
-          isPersonal(resource.data.familyId) &&
-          isOwner(resource.data.userId) &&
-          request.resource.data.familyId == resource.data.familyId &&
-          (!('userId' in request.resource.data) || request.resource.data.userId == resource.data.userId)
-        ) ||
-        (
-          !isPersonal(resource.data.familyId) &&
-          request.resource.data.familyId == resource.data.familyId &&
-          hasMedUpdatePerm(
-            resource.data.familyId,
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockCantidad', 'stockDisponible', 'updatedAt']),
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activo', 'deletedAt', 'deletedBy', 'stockCantidad', 'stockDisponible', 'updatedAt'])
+          request.resource.data.familyId == resource.data.familyId && (
+            (
+              isPersonal(resource.data.familyId) &&
+              isOwner(resource.data.userId) &&
+              (!('userId' in request.resource.data) || request.resource.data.userId == resource.data.userId)
+            ) || (
+              !isPersonal(resource.data.familyId) &&
+              hasMedUpdatePerm(
+                resource.data.familyId,
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockCantidad', 'stockDisponible', 'updatedAt']),
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activo', 'deletedAt', 'deletedBy', 'stockCantidad', 'stockDisponible', 'updatedAt'])
+              )
+            )
           )
+        ) || (
+          request.resource.data.familyId != resource.data.familyId &&
+          resource.data.get('scopePolicyVersion', 0) == 2 &&
+          !exists(/databases/$(database)/documents/medication_scope_locks/$(medicationId)) &&
+          !treatmentMedicationDocExists(medicationId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'dedupKey', 'updatedAt']) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasAll(['familyId', 'dedupKey', 'updatedAt']) &&
+          request.resource.data.dedupKey is string &&
+          request.resource.data.dedupKey != '' &&
+          request.resource.data.updatedAt is int &&
+          request.resource.data.updatedAt > 0 &&
+          isOwner(resource.data.userId) &&
+          (isPersonal(resource.data.familyId) || hasMedMetaEditPerm(resource.data.familyId)) &&
+          (isPersonal(request.resource.data.familyId) || hasStockCreatePerm(request.resource.data.familyId))
         )
       );
       allow delete: if isSignedIn() && (
@@ -1318,6 +1572,43 @@ service cloud.firestore {
           hasPerm(resource.data.familyId, 'stockDeleteProduct')
         ))
       );
+    }
+
+    // ==================== MEDICATION SCOPE LOCKS (CANDADO PERMANENTE) ====================
+    match /medication_scope_locks/{inventoryItemId} {
+      allow read: if isSignedIn() && (
+        (
+          resource == null &&
+          exists(/databases/$(database)/documents/medications/$(inventoryItemId)) && (
+            (isPersonal(get(/databases/$(database)/documents/medications/$(inventoryItemId)).data.familyId) &&
+              get(/databases/$(database)/documents/medications/$(inventoryItemId)).data.userId == request.auth.uid) ||
+            hasMedStockViewPerm(get(/databases/$(database)/documents/medications/$(inventoryItemId)).data.familyId)
+          )
+        ) || (
+          resource != null && (
+            (isPersonal(resource.data.familyId) && exists(/databases/$(database)/documents/medications/$(inventoryItemId)) &&
+              get(/databases/$(database)/documents/medications/$(inventoryItemId)).data.userId == request.auth.uid) ||
+            hasMedStockViewPerm(resource.data.familyId)
+          )
+        )
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.keys().hasAll(['medicationId', 'familyId', 'createdBy', 'createdAt']) &&
+        request.resource.data.keys().hasOnly(['medicationId', 'familyId', 'createdBy', 'createdAt']) &&
+        request.resource.data.medicationId == inventoryItemId &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.createdAt is int &&
+        request.resource.data.createdAt > 0 &&
+        existsAfter(/databases/$(database)/documents/medications/$(inventoryItemId)) &&
+        request.resource.data.familyId == getAfter(/databases/$(database)/documents/medications/$(inventoryItemId)).data.familyId && (
+          (
+            isPersonal(request.resource.data.familyId) &&
+            getAfter(/databases/$(database)/documents/medications/$(inventoryItemId)).data.userId == request.auth.uid
+          ) ||
+          hasLockCreatePerm(request.resource.data.familyId)
+        );
+      allow update: if false;
+      allow delete: if false;
     }
 
     // ==================== MEDICATION SCHEDULE ====================
@@ -1334,9 +1625,9 @@ service cloud.firestore {
       ) && medicationTreatmentIsActive(request.resource.data.medicationId);
       allow update: if isSignedIn() && (
         (
+          request.resource.data.familyId == resource.data.familyId &&
           (
-            hasPerm(resource.data.familyId, 'medEditSchedulesAndDoses') ||
-            hasPerm(resource.data.familyId, 'medScheduleReminders') ||
+            hasAnySchedulePerm(resource.data.familyId, false) ||
             (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId))
           ) &&
           medicationTreatmentIsActive(resource.data.medicationId)
@@ -1346,38 +1637,41 @@ service cloud.firestore {
             (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId))
           )
         ) || (
-          familyDeletionCleanup(resource.data.familyId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          (treatmentMedicationDocExists(resource.data.medicationId) &&
-            treatmentUnlinkCleanup(medicationTreatmentData(resource.data.medicationId).treatmentId)) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          treatmentMedicationDocExists(resource.data.medicationId) &&
-          privateTreatmentRecordsCleanup(
-            medicationTreatmentData(resource.data.medicationId).treatmentId,
-            resource.data.familyId
-          ) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          isPersonal(resource.data.familyId) &&
-          !isPersonal(request.resource.data.familyId) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId']) &&
-          treatmentMedicationDocExists(resource.data.medicationId) &&
-          medicationTreatmentData(resource.data.medicationId).treatmentId != "" &&
-          treatmentExists(medicationTreatmentData(resource.data.medicationId).treatmentId) &&
-          treatmentData(medicationTreatmentData(resource.data.medicationId).treatmentId).familyId == request.resource.data.familyId &&
-          (
-            isPrimaryFamilyAdmin(request.resource.data.familyId) ||
-            hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
-            hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
-            hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
+          onlyFamilyFieldChanged() && (
+            (isPersonal(request.resource.data.familyId) &&
+              familyDeletionCleanup(resource.data.familyId)) || (
+              treatmentMedicationDocExists(resource.data.medicationId) && (
+                (isPersonal(request.resource.data.familyId) && (
+                  treatmentUnlinkCleanup(medicationTreatmentData(resource.data.medicationId).treatmentId) ||
+                  privateTreatmentRecordsCleanup(
+                    medicationTreatmentData(resource.data.medicationId).treatmentId,
+                    resource.data.familyId
+                  )
+                )) || (
+                  isPersonal(resource.data.familyId) &&
+                  !isPersonal(request.resource.data.familyId) &&
+                  medicationTreatmentData(resource.data.medicationId).treatmentId != "" &&
+                  treatmentExists(medicationTreatmentData(resource.data.medicationId).treatmentId) &&
+                  treatmentData(medicationTreatmentData(resource.data.medicationId).treatmentId).familyId == request.resource.data.familyId &&
+                  hasAnySharePermV2(request.resource.data.familyId)
+                )
+              )
+            ) || (
+              request.resource.data.familyId != resource.data.familyId &&
+              !treatmentMedicationDocExists(resource.data.medicationId) &&
+              !exists(/databases/$(database)/documents/medication_scope_locks/$(resource.data.medicationId)) &&
+              exists(/databases/$(database)/documents/medications/$(resource.data.medicationId)) &&
+              get(/databases/$(database)/documents/medications/$(resource.data.medicationId)).data.get('scopePolicyVersion', 0) == 2 &&
+              get(/databases/$(database)/documents/medications/$(resource.data.medicationId)).data.userId == request.auth.uid &&
+              get(/databases/$(database)/documents/medications/$(resource.data.medicationId)).data.familyId == request.resource.data.familyId &&
+              (isPersonal(resource.data.familyId) || hasMedUpdatePerm(resource.data.familyId, false, false)) &&
+              (isPersonal(request.resource.data.familyId) || hasStockCreatePerm(request.resource.data.familyId))
+            )
           )
         )
       );
       allow delete: if isSignedIn() && (
-        hasPerm(resource.data.familyId, 'medEditSchedulesAndDoses') ||
-        hasPerm(resource.data.familyId, 'medDelete') ||
+        hasAnySchedulePerm(resource.data.familyId, true) ||
         (isPersonal(resource.data.familyId) && ownsMedicationTreatment(resource.data.medicationId))
       );
     }
@@ -1428,10 +1722,14 @@ service cloud.firestore {
 
       function tmInvMatchesScope(invId, fid, ownerUid) {
         return invId is string && invId != '' &&
-          exists(/databases/$(database)/documents/medications/$(invId)) &&
-          get(/databases/$(database)/documents/medications/$(invId)).data.familyId == fid &&
-          get(/databases/$(database)/documents/medications/$(invId)).data.get('activo', true) == true &&
-          (!isPersonal(fid) || get(/databases/$(database)/documents/medications/$(invId)).data.userId == ownerUid);
+          existsAfter(/databases/$(database)/documents/medications/$(invId)) &&
+          getAfter(/databases/$(database)/documents/medications/$(invId)).data.familyId == fid &&
+          getAfter(/databases/$(database)/documents/medications/$(invId)).data.get('activo', true) == true &&
+          (!isPersonal(fid) || getAfter(/databases/$(database)/documents/medications/$(invId)).data.userId == ownerUid) &&
+          (
+            getAfter(/databases/$(database)/documents/medications/$(invId)).data.get('scopePolicyVersion', 0) != 2 ||
+            existsAfter(/databases/$(database)/documents/medication_scope_locks/$(invId))
+          );
       }
 
       allow read: if isSignedIn() && (
@@ -1484,48 +1782,23 @@ service cloud.firestore {
         ) || (
           isPersonal(resource.data.familyId) &&
           !isPersonal(request.resource.data.familyId) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'inventoryItemId', 'approvedShareRequestId']) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId', 'approvedShareRequestId']) &&
+          request.resource.data.get('inventoryItemId', '') == resource.data.get('inventoryItemId', '') &&
+          resource.data.treatmentId != "" &&
+          treatmentExists(resource.data.treatmentId) &&
+          treatmentData(resource.data.treatmentId).familyId == request.resource.data.familyId &&
           (
             !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedShareRequestId']) ||
-            (
-              resource.data.treatmentId != "" &&
-              treatmentExists(resource.data.treatmentId) &&
-              request.resource.data.approvedShareRequestId == treatmentData(resource.data.treatmentId).get('approvedShareRequestId', '')
-            )
+            request.resource.data.approvedShareRequestId == treatmentData(resource.data.treatmentId).get('approvedShareRequestId', '')
           ) &&
-          (
-            (
-              resource.data.get('archived', false) == true &&
-              request.resource.data.get('inventoryItemId', '') == resource.data.get('inventoryItemId', '')
-            ) ||
-            (
-              resource.data.get('archived', false) != true &&
-              tmInvMatchesScope(request.resource.data.get('inventoryItemId', ''), request.resource.data.familyId, request.auth.uid)
-            )
-          ) &&
-          (
-            (ownsTmResource(resource.data) && hasPerm(request.resource.data.familyId, 'treatLinkToFamily')) ||
-            (
-              resource.data.treatmentId != "" &&
-              treatmentExists(resource.data.treatmentId) &&
-              treatmentData(resource.data.treatmentId).familyId == request.resource.data.familyId &&
-              (
-                isPrimaryFamilyAdmin(request.resource.data.familyId) ||
-                hasPerm(request.resource.data.familyId, 'treatApproveRequests') ||
-                hasPerm(request.resource.data.familyId, 'familyManagePermissions') ||
-                hasPerm(request.resource.data.familyId, 'treatLinkToFamily')
-              )
-            )
+          hasAnySharePermV2(request.resource.data.familyId)
+        ) || (
+          onlyFamilyFieldChanged() &&
+          isPersonal(request.resource.data.familyId) && (
+            familyDeletionCleanup(resource.data.familyId) ||
+            treatmentUnlinkCleanup(resource.data.treatmentId) ||
+            privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId)
           )
-        ) || (
-          familyDeletionCleanup(resource.data.familyId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          treatmentUnlinkCleanup(resource.data.treatmentId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId) &&
-          onlyFamilyFieldChanged()
         )
       );
       allow delete: if isSignedIn() && (
@@ -1869,14 +2142,12 @@ service cloud.firestore {
       allow update: if isSignedIn() && (
         supMovementUndoMarkOk(stockMovementId, resource.data, request.resource.data) ||
         (
-          familyDeletionCleanup(resource.data.familyId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          treatmentUnlinkCleanup(resource.data.treatmentId) &&
-          onlyFamilyFieldChanged()
-        ) || (
-          privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId) &&
-          onlyFamilyFieldChanged()
+          onlyFamilyFieldChanged() &&
+          isPersonal(request.resource.data.familyId) && (
+            familyDeletionCleanup(resource.data.familyId) ||
+            treatmentUnlinkCleanup(resource.data.treatmentId) ||
+            privateTreatmentRecordsCleanup(resource.data.treatmentId, resource.data.familyId)
+          )
         )
       );
       allow delete: if false;
@@ -2259,31 +2530,11 @@ service cloud.firestore {
         familyChatActive(familyId) &&
         (!('familyId' in request.resource.data) || request.resource.data.familyId == familyId);
       allow update: if isSignedIn() && isMember(familyId) && (
-        (
-          isAdmin(familyId) &&
-          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl']) ||
-            validGroupPhotoUrl(request.resource.data.get('photoUrl', ''))) &&
-          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['groupDescription']) ||
-            (request.resource.data.get('groupDescription', '') is string &&
-             request.resource.data.get('groupDescription', '').size() <= 250))
-        ) || (
+        isAdmin(familyId) || (
           request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['lastMessageText', 'lastMessageAt', 'lastMessageSenderName', 'updatedAt']) &&
           familyChatActive(familyId) &&
           canWriteMessageNow(familyId)
-        ) || (
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['photoUrl', 'updatedAt']) &&
-          familyChatActive(familyId) &&
-          chatGroupPermEnabled(familyId, 'allowMemberChangeGroupPhoto') &&
-          validGroupPhotoUrl(request.resource.data.get('photoUrl', ''))
-        ) || (
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['groupDescription', 'updatedAt']) &&
-          familyChatActive(familyId) &&
-          chatGroupPermEnabled(familyId, 'allowMemberEditGroupInfo') &&
-          request.resource.data.get('groupDescription', '') is string &&
-          request.resource.data.get('groupDescription', '').size() <= 250
         )
       );
       allow delete: if false;

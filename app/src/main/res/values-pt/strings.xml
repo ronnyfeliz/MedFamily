@@ -87,11 +87,40 @@
     <string name="settings_theme_light_sub">Claro</string>
     <string name="settings_theme_dark">Tema escuro</string>
     <string name="settings_theme_dark_sub">Escuro</string>
+    <string name="settings_theme_system_short">Sistema</string>
+    <string name="settings_theme_picker_title">Tema do aplicativo</string>
+    <string name="settings_theme_picker_subtitle">Escolha como deseja visualizar o MedFamily</string>
 
     <string name="settings_time_format_title">Formato de hora</string>
     <string name="settings_time_12h">12 horas (AM / PM)</string>
     <string name="settings_time_24h">24 horas (00:00 - 23:59)</string>
     <string name="settings_time_system">Automático (padrão do dispositivo)</string>
+    <string name="settings_time_picker_note">Escolha como os horários aparecem em agendas, registros e avisos.</string>
+    <string name="settings_time_12h_desc">Relógio clássico com indicador AM/PM</string>
+    <string name="settings_time_24h_desc">Relógio de 24 horas sem AM/PM</string>
+    <string name="settings_time_system_desc">Segue a configuração do seu dispositivo Android</string>
+    <string name="settings_time_preview_12h">2:30 PM</string>
+    <string name="settings_time_preview_24h">14:30</string>
+    <string name="settings_time_preview_fmt">Pré-visualização: %1$s</string>
+    <string name="settings_popup_note">Escolha como o MedFamily avisa quando chega um lembrete.</string>
+    <string name="settings_popup_both_desc">Mostra notificação no painel e janela pop-up</string>
+    <string name="settings_popup_both_ex">Recomendado para doses importantes</string>
+    <string name="settings_popup_panel_desc">Aparece no painel sem sobrepor a tela</string>
+    <string name="settings_popup_panel_ex">Mais discreto</string>
+    <string name="settings_popup_popup_desc">Destaca o aviso no topo da tela</string>
+    <string name="settings_popup_popup_ex">Alta visibilidade</string>
+    <string name="settings_popup_none_desc">Sem banners visuais (depende do sistema)</string>
+    <string name="settings_popup_none_ex">Verificação manual</string>
+    <string name="settings_freq_daily_desc">Um resumo por dia</string>
+    <string name="settings_freq_3_days_desc">A cada três dias</string>
+    <string name="settings_freq_5_days_desc">A cada cinco dias</string>
+    <string name="settings_freq_weekly_desc">Uma vez por semana</string>
+    <string name="settings_freq_2_weeks_desc">A cada quatorze dias</string>
+    <string name="settings_freq_off_desc">Sem resumos informativos periódicos</string>
+    <string name="settings_lead_off_desc">Avisa apenas no horário exato da dose</string>
+    <string name="settings_lead_off_ex">Ex.: 08:00 → 08:00</string>
+    <string name="settings_lead_min_desc">Aviso prévio antes do horário programado</string>
+    <string name="settings_lead_ex_fmt">Ex.: 08:00 → %1$s</string>
 
     <string name="settings_language_title">Idioma</string>
     <string name="settings_language_dialog_note">Escolha o idioma de exibição preferido. 5 idiomas já estão disponíveis e mais chegarão em breve.</string>
@@ -155,7 +184,7 @@
     <string name="settings_popup_popup">Janelas pop-up (POP-UP)</string>
     <string name="settings_popup_none">Nenhuma</string>
     <string name="settings_reminder_frequency">Frequência de lembretes</string>
-    <string name="settings_reminder_frequency_note">Afeta apenas lembretes informativos periódicos. Não altera os horários dos seus medicamentos.</string>
+    <string name="settings_reminder_frequency_note">Controla apenas resumos informativos periódicos. Nunca altera horários nem doses prescritas.</string>
     <string name="settings_freq_daily">Diário</string>
     <string name="settings_freq_3_days">A cada 3 dias</string>
     <string name="settings_freq_5_days">A cada 5 dias</string>
@@ -167,8 +196,14 @@
     <string name="settings_notif_meds_sub">Avisos para tomar suas doses</string>
     <string name="settings_notif_upcoming">Próximas doses</string>
     <string name="settings_notif_upcoming_sub">Aviso prévio antes da dose</string>
+    <string name="settings_notif_lead_time">Antecedência do lembrete</string>
+    <string name="settings_notif_lead_time_note">Define quantos minutos antes de cada dose enviar o aviso prévio (padrão: 15 minutos).</string>
+    <string name="settings_lead_time_off">Desativado (avisar apenas no horário exato)</string>
+    <string name="settings_lead_time_min_fmt">%1$d minutos antes</string>
+    <string name="settings_lead_time_1h">1 hora antes</string>
+    <string name="settings_lead_time_2h">2 horas antes</string>
     <string name="settings_notif_pending">Doses pendentes</string>
-    <string name="settings_notif_pending_sub">Lembretes de doses não registradas</string>
+    <string name="settings_notif_pending_sub">Avisos 15 min antes e 15 min após o fechamento</string>
     <string name="settings_notif_missed">Doses omitidas</string>
     <string name="settings_notif_missed_sub">Avisos quando uma dose é omitida</string>
     <string name="settings_notif_treatments">Consultas e tratamentos</string>
@@ -182,9 +217,21 @@
     <string name="settings_vibration">Vibração</string>
     <string name="settings_vibration_sub">Vibrar ao receber notificações</string>
     <string name="settings_quiet_hours">Horário silencioso</string>
-    <string name="settings_quiet_hours_sub">Respeitar modo silencioso configurado</string>
+    <string name="settings_quiet_hours_sub">Silencia som e vibração para avisos não críticos (%1$s – %2$s). Os alarmes médicos são sempre mantidos.</string>
+    <string name="settings_quiet_hours_off_sub">Silenciar som e vibração de avisos não críticos em um horário personalizado</string>
+    <string name="settings_quiet_hours_start">Início do horário silencioso</string>
+    <string name="settings_quiet_hours_end">Fim do horário silencioso</string>
+    <string name="settings_notif_followup_title">Lembretes de acompanhamento</string>
+    <string name="settings_notif_followup_note">Controla as repetições enquanto uma dose estiver pendente. Não altera doses nem horários prescritos.</string>
+    <string name="settings_followup_once">Uma vez (sem repetir)</string>
+    <string name="settings_followup_moderate">Moderada (a cada 15 min, até 2 repetições)</string>
+    <string name="settings_followup_high">Alta (a cada 15 min, até 3 repetições)</string>
+    <string name="notif_channel_quiet_info_name">MedFamily Avisos silenciosos</string>
+    <string name="notif_channel_quiet_info_desc">Canal sem som nem vibração para avisos não críticos durante o horário silencioso</string>
+    <string name="notif_periodic_summary_title">Resumo MedFamily</string>
+    <string name="notif_periodic_summary_body">Você tem %1$d tratamentos ativos. Abra o MedFamily para revisar sua agenda.</string>
     <string name="settings_weekend_notif">Notificações no fim de semana</string>
-    <string name="settings_weekend_notif_sub">Receber avisos aos sábados e domingos</string>
+    <string name="settings_weekend_notif_sub">Aplica-se apenas a avisos informativos; doses e tratamentos são sempre notificados</string>
 
     <string name="settings_section_privacy">Privacidade e segurança</string>
     <string name="settings_section_privacy_sub">Proteção de dados e permissões</string>
@@ -207,6 +254,12 @@
     <string name="settings_audit_log_sub">Ver ações sensíveis da família</string>
     <string name="settings_system_permissions">Permissões do sistema</string>
     <string name="settings_system_permissions_sub">Abrir configurações de notificações do Android</string>
+    <string name="settings_exact_alarm_title">Alarmes exatos</string>
+    <string name="settings_exact_alarm_allowed">Permitido · Os avisos tocam na hora certa</string>
+    <string name="settings_exact_alarm_denied">Desativado · Toque para ativar</string>
+    <string name="settings_battery_opt_title">Otimização de bateria</string>
+    <string name="settings_battery_opt_unrestricted">Sem restrições · Lembretes confiáveis</string>
+    <string name="settings_battery_opt_restricted">Otimizada · Toque para evitar atrasos</string>
 
     <string name="settings_section_help">Ajuda e informações</string>
     <string name="settings_section_help_sub">Aprenda e obtenha suporte</string>
@@ -320,6 +373,8 @@
     <string name="notif_channel_chat_name">Mensagens do chat familiar</string>
     <string name="notif_alarm_before">Em 15 minutos: %1$s</string>
     <string name="notif_alarm_at_time">Hora de tomar: %1$s</string>
+    <string name="notif_alarm_pre_close">15 min restantes para registrar: %1$s</string>
+    <string name="notif_alarm_post_close">Não registrada após o fechamento: %1$s</string>
     <string name="notif_alarm_reminder">Lembrete: %1$s não registrado</string>
     <string name="notif_alarm_final">Última chance: %1$s</string>
 
@@ -5205,6 +5260,8 @@
     <string name="rcv_reply_err">Não foi possível enviar a resposta.</string>
     <string name="rcv_action_err">Não foi possível concluir a ação.</string>
     <string name="rcv_pending_reminder">Você tem um lembrete pendente.</string>
+    <string name="notif_fam_med_title_fallback">MedFamily - Atividade familiar</string>
+    <string name="notif_fam_med_lockscreen_body">Nova atividade médica familiar. Abra o MedFamily para ver os detalhes.</string>
     <string name="svc_fg_channel_name">Serviço MedFamily</string>
     <string name="svc_fg_channel_desc">Serviço ativo de lembretes</string>
     <string name="svc_fg_title">MedFamily ativo</string>

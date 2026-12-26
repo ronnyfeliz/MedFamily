@@ -1130,13 +1130,23 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
                 val nombre = com.feliz.medfamilia.util.MedicationDisplay.name(null, _uiState.value.medicationNames[medicationId])
                 val userName = repository.getUserName(repository.getCurrentUserId() ?: "")
                 val msg = "$userName ajustó stock de $nombre en ${_uiState.value.currentTreatment?.nombre ?: treatmentId}"
-                addNotification(msg, treatmentId)
-                if (currentFamilyId.isNotBlank()) notifyFamilyMembers(msg, treatmentId)
-                checkLowStock(medicationId, nombre, treatmentId)
-                val newCant = _uiState.value.medicationCantidades[medicationId] ?: 0.0
-                if (currentFamilyId.isNotBlank() && newCant <= 5.0) {
-                    notifyFamilyMembers("$nombre tiene stock bajo ($newCant restantes)", treatmentId)
+                addNotification(
+                    mensaje = msg,
+                    treatmentId = treatmentId,
+                    medicationId = medicationId,
+                    type = "stock",
+                    targetRoute = "stock"
+                )
+                if (currentFamilyId.isNotBlank()) {
+                    notifyFamilyMembers(
+                        mensaje = msg,
+                        treatmentId = treatmentId,
+                        medicationId = medicationId,
+                        type = "stock",
+                        targetRoute = "stock"
+                    )
                 }
+                checkLowStock(medicationId, nombre, treatmentId)
                 loadStockMovements(treatmentId)
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
@@ -1151,8 +1161,22 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
                 val userName = repository.getUserName(userId)
                 val hora = DateTimeUtils.getCurrentTimeString()
                 val mensaje = "$userName gestionó stock de $medicationName en ${_uiState.value.currentTreatment?.nombre ?: treatmentId} a las $hora"
-                addNotification(mensaje, treatmentId)
-                if (currentFamilyId.isNotBlank()) notifyFamilyMembers(mensaje, treatmentId)
+                addNotification(
+                    mensaje = mensaje,
+                    treatmentId = treatmentId,
+                    medicationId = medicationId,
+                    type = "stock",
+                    targetRoute = "stock"
+                )
+                if (currentFamilyId.isNotBlank()) {
+                    notifyFamilyMembers(
+                        mensaje = mensaje,
+                        treatmentId = treatmentId,
+                        medicationId = medicationId,
+                        type = "stock",
+                        targetRoute = "stock"
+                    )
+                }
             } catch (e: Exception) {
                 Log.e("TreatmentVM", "toggleStock failed for $medicationId", e)
             }
@@ -1162,16 +1186,39 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
     private fun checkLowStock(medicationId: String, nombre: String, treatmentId: String) {
         val cantidad = _uiState.value.medicationCantidades[medicationId] ?: return
         val treatmentName = _uiState.value.currentTreatment?.nombre ?: ""
-        if (cantidad <= 5.0 && cantidad > 0.0) {
-            val cantStr = if (cantidad % 1.0 == 0.0) cantidad.toInt().toString() else cantidad.toString()
-            val msg = "$nombre en $treatmentName tiene stock bajo ($cantStr restantes)"
-            addNotification(msg, treatmentId)
-            NotificationHelper.showStockNotification(context, msg)
-        } else if (cantidad <= 0.0) {
-            val msg = "$nombre en $treatmentName se ha agotado"
-            addNotification(msg, treatmentId)
-            NotificationHelper.showStockNotification(context, msg)
+        val msg = when {
+            cantidad <= 0.0 -> "$nombre en $treatmentName se ha agotado"
+            cantidad <= 5.0 -> {
+                val cantStr = if (cantidad % 1.0 == 0.0) cantidad.toInt().toString() else cantidad.toString()
+                "$nombre en $treatmentName tiene stock bajo ($cantStr restantes)"
+            }
+            else -> return
         }
+        addNotification(
+            mensaje = msg,
+            treatmentId = treatmentId,
+            medicationId = medicationId,
+            type = "stock",
+            targetRoute = "stock"
+        )
+        if (currentFamilyId.isNotBlank()) {
+            viewModelScope.launch {
+                notifyFamilyMembers(
+                    mensaje = msg,
+                    treatmentId = treatmentId,
+                    medicationId = medicationId,
+                    type = "stock",
+                    targetRoute = "stock"
+                )
+            }
+        }
+        NotificationHelper.showStockNotification(
+            context = context,
+            mensaje = msg,
+            familyId = currentFamilyId,
+            treatmentId = treatmentId,
+            medicationId = medicationId
+        )
     }
 
     // ─── DAILY LOGS ─────────────────────────────────────
@@ -1343,24 +1390,43 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
                 } else if (takeResult.actualDeducted > 1e-6) {
                     val nombre = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
                     checkLowStock(log.medicationId, nombre, treatmentId)
-                    val afterCant = takeResult.newStock ?: (_uiState.value.medicationCantidades[log.medicationId] ?: 0.0)
-                    if (currentFamilyId.isNotBlank() && afterCant <= 5.0) {
-                        notifyFamilyMembers("$nombre tiene stock bajo ($afterCant restantes)", treatmentId)
-                    }
                 }
 
-                NotificationHelper.cancelAllAlarms(context, log.medicationId)
+                NotificationHelper.cancelDoseAlarms(
+                    context = context,
+                    medicationId = log.medicationId,
+                    treatmentId = treatmentId,
+                    date = log.fecha,
+                    scheduleId = log.scheduleId,
+                    horaProgramada = log.horaProgramada
+                )
                 val medName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
                 val extraMotivo = cleanReason?.let { " · Fuera de horario ($it)" } ?: ""
                 val notif = if (currentFamilyId.isNotBlank()) "$currentUserName administró $medName a las $horaReal$extraMotivo" else "Se administró $medName$extraMotivo"
-                addNotification(notif, treatmentId)
-                notifyFamilyMembers(notif, treatmentId)
-                if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showTakenNotification(
-                        context, currentUserName, medName, horaReal, currentFamilyId,
-                        treatmentId, "paciente_principal", log.medicationId
+                addNotification(
+                    mensaje = notif,
+                    treatmentId = treatmentId,
+                    medicationId = log.medicationId,
+                    patientId = "paciente_principal",
+                    logId = log.logId,
+                    type = "dose_taken",
+                    targetRoute = "treatment_home/$treatmentId"
+                )
+                if (currentFamilyId.isNotBlank()) {
+                    notifyFamilyMembers(
+                        mensaje = notif,
+                        treatmentId = treatmentId,
+                        medicationId = log.medicationId,
+                        patientId = "paciente_principal",
+                        logId = log.logId,
+                        type = "dose_taken",
+                        targetRoute = "treatment_home/$treatmentId"
                     )
                 }
+                NotificationHelper.showTakenNotification(
+                    context, currentUserName, medName, horaReal, currentFamilyId,
+                    treatmentId, "paciente_principal", log.medicationId
+                )
                 refreshProgressAndCheckCompletion(treatmentId, allowAutoComplete = true)
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
@@ -1418,17 +1484,42 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
                 recordMovement(treatmentId, log.medicationId, "no_tomado", 0.0, log.logId)
                 loadStockMovements(treatmentId)
 
+                NotificationHelper.cancelDoseAlarms(
+                    context = context,
+                    medicationId = log.medicationId,
+                    treatmentId = treatmentId,
+                    date = log.fecha,
+                    scheduleId = log.scheduleId,
+                    horaProgramada = log.horaProgramada
+                )
+
                 val userName = repository.getUserName(userId)
                 val medName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
                 val noTomadoMsg = if (currentFamilyId.isNotBlank()) "$userName reportó que $medName no fue tomado. Razón: $razon" else "Se marcó como no administrado $medName - $razon"
-                addNotification(noTomadoMsg, treatmentId)
-                notifyFamilyMembers(noTomadoMsg, treatmentId)
-                if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showNotTakenNotification(
-                        context, userName, medName, razon, currentFamilyId,
-                        treatmentId, "paciente_principal", log.medicationId
+                addNotification(
+                    mensaje = noTomadoMsg,
+                    treatmentId = treatmentId,
+                    medicationId = log.medicationId,
+                    patientId = "paciente_principal",
+                    logId = log.logId,
+                    type = "dose_missed",
+                    targetRoute = "treatment_home/$treatmentId"
+                )
+                if (currentFamilyId.isNotBlank()) {
+                    notifyFamilyMembers(
+                        mensaje = noTomadoMsg,
+                        treatmentId = treatmentId,
+                        medicationId = log.medicationId,
+                        patientId = "paciente_principal",
+                        logId = log.logId,
+                        type = "dose_missed",
+                        targetRoute = "treatment_home/$treatmentId"
                     )
                 }
+                NotificationHelper.showNotTakenNotification(
+                    context, userName, medName, razon, currentFamilyId,
+                    treatmentId, "paciente_principal", log.medicationId
+                )
                 refreshProgressAndCheckCompletion(treatmentId, allowAutoComplete = false)
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
@@ -1537,25 +1628,26 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
                     )
                 }
 
-                if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showReversalNotification(
-                        context = context,
-                        patientName = reversal.patientName,
-                        medicationName = medName,
-                        previousState = reversal.previousState,
-                        newState = reversal.newState,
-                        actorName = reversal.actorName,
-                        date = reversal.date,
-                        time = reversal.time,
-                        reason = reversal.reason,
-                        familyId = currentFamilyId,
-                        treatmentId = treatmentId,
-                        medicationId = log.medicationId,
-                        logId = log.logId
-                    )
-                }
+                NotificationHelper.showReversalNotification(
+                    context = context,
+                    patientName = reversal.patientName,
+                    medicationName = medName,
+                    previousState = reversal.previousState,
+                    newState = reversal.newState,
+                    actorName = reversal.actorName,
+                    date = reversal.date,
+                    time = reversal.time,
+                    reason = reversal.reason,
+                    familyId = currentFamilyId,
+                    treatmentId = treatmentId,
+                    medicationId = log.medicationId,
+                    logId = log.logId
+                )
 
                 reloadLogs(treatmentId)
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { repository.syncDeviceReminders(context) }
+                }
                 if (_uiState.value.historicalDate.isNotBlank() && _uiState.value.historicalDate == log.fecha) {
                     loadHistoricalLogs(treatmentId, _uiState.value.historicalDate)
                 }
@@ -1642,9 +1734,11 @@ class TreatmentViewModel(private val context: Context) : ViewModel() {
         val resolvedRoute = targetRoute.ifBlank {
             if (treatmentId.isNotBlank()) "treatment_home/$treatmentId" else "notifications"
         }
-        NotificationHistory.add(mensaje, userId, familyId, treatmentId, type, resolvedRoute, medicationId, patientId, logId)
+        val notifId = java.util.UUID.randomUUID().toString()
+        NotificationHistory.add(mensaje, userId, familyId, treatmentId, type, resolvedRoute, medicationId, patientId, logId, id = notifId)
+        com.feliz.medfamilia.util.FamilyMedicationNotifier.markLocallyHandled(notifId)
         val notification = com.feliz.medfamilia.data.model.AppNotification(
-            id = java.util.UUID.randomUUID().toString(),
+            id = notifId,
             userId = userId,
             familyId = familyId,
             treatmentId = treatmentId,

@@ -2,7 +2,7 @@ package com.feliz.medfamilia.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,6 +26,7 @@ import com.feliz.medfamilia.data.repository.FirebaseRepository
 import com.feliz.medfamilia.ui.components.ActionButtonLabel
 import com.feliz.medfamilia.ui.theme.AppBackground
 import com.feliz.medfamilia.util.AppLocaleManager
+import com.feliz.medfamilia.util.AuditLogParser
 import com.feliz.medfamilia.util.SettingsManager
 import com.feliz.medfamilia.util.SoundManager
 import kotlinx.coroutines.launch
@@ -54,9 +55,18 @@ fun AuditLogScreen(onBack: () -> Unit) {
             error = null
             try {
                 val familyId = repository.getUserFamilyId()
-                logs = repository.getAuditLogs(familyId = familyId)
+                val res = repository.getAuditLogsResult(familyId = familyId)
+                res.onSuccess { fetched ->
+                    logs = fetched
+                }.onFailure { err ->
+                    logs = emptyList()
+                    error = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.audit_load_error)
+                }
             } catch (e: Exception) {
-                error = e.message ?: context.getString(R.string.audit_load_error)
+                logs = emptyList()
+                error = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: context.getString(R.string.audit_load_error)
             } finally {
                 isLoading = false
             }
@@ -91,11 +101,26 @@ fun AuditLogScreen(onBack: () -> Unit) {
             Box(Modifier.fillMaxSize().padding(padding)) {
                 when {
                     isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    error != null -> Text(
-                        text = error ?: "",
+                    error != null -> Column(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                        color = MaterialTheme.colorScheme.error
-                    )
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.WarningAmber,
+                            contentDescription = null,
+                            modifier = Modifier.size(44.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = error ?: stringResource(R.string.audit_load_error),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Button(onClick = { reload() }) {
+                            ActionButtonLabel(stringResource(R.string.action_retry), Icons.Default.Refresh, iconSize = 16.dp)
+                        }
+                    }
                     logs.isEmpty() -> Column(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -118,7 +143,10 @@ fun AuditLogScreen(onBack: () -> Unit) {
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(logs, key = { it.auditId }) { log ->
+                        itemsIndexed(
+                            items = logs,
+                            key = { index, log -> AuditLogParser.uniqueListKey(log, index) }
+                        ) { _, log ->
                             AuditLogCard(log)
                         }
                     }
@@ -139,7 +167,9 @@ private fun AuditLogCard(log: AuditLog) {
         else -> Icons.Default.History to MaterialTheme.colorScheme.primary
     }
     val dateText = remember(log.timestamp) {
-        if (log.timestamp <= 0L) "" else SimpleDateFormat("dd/MM/yyyy HH:mm", AppLocaleManager.activeLocale()).format(Date(log.timestamp))
+        if (log.timestamp <= 0L) "" else runCatching {
+            SimpleDateFormat("dd/MM/yyyy HH:mm", AppLocaleManager.activeLocale()).format(Date(log.timestamp))
+        }.getOrDefault("")
     }
 
     Card(

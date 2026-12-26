@@ -39,6 +39,7 @@ import com.feliz.medfamilia.data.repository.FirebaseRepository
 import com.feliz.medfamilia.ui.components.ActionButtonLabel
 import com.feliz.medfamilia.ui.components.LanguageFlagBadge
 import com.feliz.medfamilia.ui.components.LanguageSelectorDialog
+import com.feliz.medfamilia.ui.components.ThemeModeSelector
 import com.feliz.medfamilia.ui.components.UserAvatar
 import com.feliz.medfamilia.ui.components.chat.PresencePrivacyConfigSection
 import com.feliz.medfamilia.ui.components.designsystem.MedCard
@@ -107,7 +108,6 @@ fun SettingsScreen(
     var timeFormatMode by remember { mutableStateOf(SettingsManager.getTimeFormatMode()) }
     val selectedLanguage by SettingsManager.languageFlow.collectAsState()
     var showLanguageDialog by remember { mutableStateOf(false) }
-    var showThemeDialog by remember { mutableStateOf(false) }
     var showTimeFormatDialog by remember { mutableStateOf(false) }
 
     var notificaciones by remember { mutableStateOf(SettingsManager.areNotificationsEnabled()) }
@@ -118,6 +118,8 @@ fun SettingsScreen(
 
     var notifMedReminders by remember { mutableStateOf(SettingsManager.isNotifMedRemindersEnabled()) }
     var notifUpcomingDoses by remember { mutableStateOf(SettingsManager.isNotifUpcomingDosesEnabled()) }
+    var notifMinutesBefore by remember { mutableIntStateOf(SettingsManager.getNotifMinutesBefore()) }
+    var showLeadTimeDialog by remember { mutableStateOf(false) }
     var notifPendingDoses by remember { mutableStateOf(SettingsManager.isNotifPendingDosesEnabled()) }
     var notifMissedDoses by remember { mutableStateOf(SettingsManager.isNotifMissedDosesEnabled()) }
     var notifTreatmentReminders by remember { mutableStateOf(SettingsManager.isNotifTreatmentRemindersEnabled()) }
@@ -126,7 +128,22 @@ fun SettingsScreen(
     var notifInfo by remember { mutableStateOf(SettingsManager.isNotifInfoEnabled()) }
     var vibrationEnabled by remember { mutableStateOf(SettingsManager.isVibrationEnabled()) }
     var quietHoursEnabled by remember { mutableStateOf(SettingsManager.isQuietHoursEnabled()) }
+    var quietHoursStart by remember { mutableStateOf(SettingsManager.getQuietHoursStart()) }
+    var quietHoursEnd by remember { mutableStateOf(SettingsManager.getQuietHoursEnd()) }
+    var showQuietStartPicker by remember { mutableStateOf(false) }
+    var showQuietEndPicker by remember { mutableStateOf(false) }
     var weekendNotifEnabled by remember { mutableStateOf(SettingsManager.isWeekendNotifEnabled()) }
+    fun checkExactAlarmsAllowed(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager)
+                .canScheduleExactAlarms()
+        } else true
+    fun checkBatteryUnrestricted(): Boolean {
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+    var exactAlarmsAllowed by remember { mutableStateOf(checkExactAlarmsAllowed()) }
+    var batteryUnrestricted by remember { mutableStateOf(checkBatteryUnrestricted()) }
     var presenceVisibility by remember { mutableStateOf(PresenceManager.currentVisibility()) }
     var presenceAwayMinutes by remember { mutableIntStateOf(PresenceManager.currentAwayMinutes()) }
     var showPresencePrivacyDialog by remember { mutableStateOf(false) }
@@ -152,6 +169,8 @@ fun SettingsScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                exactAlarmsAllowed = checkExactAlarmsAllowed()
+                batteryUnrestricted = checkBatteryUnrestricted()
                 scope.launch { refreshCurrentUserProfile() }
             }
         }
@@ -175,107 +194,121 @@ fun SettingsScreen(
         context.startActivity(intent)
     }
 
-    if (showThemeDialog) {
-        val options = listOf("system", "light", "dark")
-        val labels = listOf(
-            stringResource(R.string.settings_theme_system),
-            stringResource(R.string.settings_theme_light),
-            stringResource(R.string.settings_theme_dark)
-        )
-        AlertDialog(
-            onDismissRequest = { showThemeDialog = false },
-            shape = RoundedCornerShape(20.dp),
-            title = { Text(stringResource(R.string.settings_appearance_dialog_title), fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column {
-                    options.forEachIndexed { index, mode ->
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                                SettingsManager.setThemeMode(mode)
-                                val resolvedDark = when (mode) { "dark" -> true; "light" -> false; else -> systemDark }
-                                onThemeChanged(resolvedDark)
-                                showThemeDialog = false
-                            }.padding(4.dp)) {
-                            RadioButton(selected = themeMode == mode, onClick = {
-                                SettingsManager.setThemeMode(mode)
-                                val resolvedDark = when (mode) { "dark" -> true; "light" -> false; else -> systemDark }
-                                onThemeChanged(resolvedDark)
-                                showThemeDialog = false
-                            })
-                            Spacer(Modifier.width(8.dp))
-                            Text(labels[index])
+    fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.parse("package:${context.packageName}")
                         }
+                    )
+                }
+            }
+        } else {
+            openAppNotificationSettings()
+        }
+    }
+
+    fun openBatteryOptimizationSettings() {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                .onFailure {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                        )
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showThemeDialog = false }) { ActionButtonLabel(stringResource(R.string.action_close), Icons.Default.Close) } }
-        )
+        }
     }
 
     if (showTimeFormatDialog) {
-        val options = listOf("12h", "24h", "system")
-        val labels = listOf(
-            stringResource(R.string.settings_time_12h),
-            stringResource(R.string.settings_time_24h),
-            stringResource(R.string.settings_time_system)
-        )
-        AlertDialog(
-            onDismissRequest = { showTimeFormatDialog = false },
-            shape = RoundedCornerShape(20.dp),
-            title = { Text(stringResource(R.string.settings_time_format_title), fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column {
-                    options.forEachIndexed { index, mode ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                                timeFormatMode = mode
-                                SettingsManager.setTimeFormatMode(mode)
-                                showTimeFormatDialog = false
-                            }.padding(4.dp)
-                        ) {
-                            RadioButton(
-                                selected = timeFormatMode == mode,
-                                onClick = {
-                                    timeFormatMode = mode
-                                    SettingsManager.setTimeFormatMode(mode)
-                                    showTimeFormatDialog = false
-                                }
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(labels[index])
-                        }
-                    }
-                }
+        val sysPreview = if (android.text.format.DateFormat.is24HourFormat(context)) {
+            stringResource(R.string.settings_time_preview_24h)
+        } else {
+            stringResource(R.string.settings_time_preview_12h)
+        }
+        com.feliz.medfamilia.ui.components.SettingsChoiceBottomSheet(
+            title = stringResource(R.string.settings_time_format_title),
+            subtitle = stringResource(R.string.settings_time_picker_note),
+            options = listOf(
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "12h",
+                    title = stringResource(R.string.settings_time_12h),
+                    description = stringResource(R.string.settings_time_12h_desc),
+                    preview = stringResource(R.string.settings_time_preview_fmt, stringResource(R.string.settings_time_preview_12h))
+                ),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "24h",
+                    title = stringResource(R.string.settings_time_24h),
+                    description = stringResource(R.string.settings_time_24h_desc),
+                    preview = stringResource(R.string.settings_time_preview_fmt, stringResource(R.string.settings_time_preview_24h))
+                ),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "system",
+                    title = stringResource(R.string.settings_time_system),
+                    description = stringResource(R.string.settings_time_system_desc),
+                    preview = stringResource(R.string.settings_time_preview_fmt, sysPreview)
+                )
+            ),
+            selectedValue = timeFormatMode,
+            onSelect = { mode ->
+                timeFormatMode = mode
+                SettingsManager.setTimeFormatMode(mode)
+                showTimeFormatDialog = false
             },
-            confirmButton = { TextButton(onClick = { showTimeFormatDialog = false }) { ActionButtonLabel(stringResource(R.string.action_close), Icons.Default.Close) } }
+            onDismiss = { showTimeFormatDialog = false }
         )
     }
 
     if (showPopupDialog) {
-        val options = listOf("both", "panel", "popup", "none")
-        val labels = listOf(
-            stringResource(R.string.settings_popup_both),
-            stringResource(R.string.settings_popup_panel),
-            stringResource(R.string.settings_popup_popup),
-            stringResource(R.string.settings_popup_none)
-        )
-        AlertDialog(onDismissRequest = { showPopupDialog = false }, shape = RoundedCornerShape(20.dp),
-            title = { Text(stringResource(R.string.settings_notif_method), fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column {
-                    options.forEachIndexed { index, mode ->
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                                popupMode = mode; SettingsManager.setPopupMode(mode); NotificationHelper.recreateChannelsForPopupMode(context); showPopupDialog = false
-                            }.padding(4.dp)) {
-                            RadioButton(selected = popupMode == mode, onClick = { popupMode = mode; SettingsManager.setPopupMode(mode); NotificationHelper.recreateChannelsForPopupMode(context); showPopupDialog = false })
-                            Spacer(Modifier.width(8.dp)); Text(labels[index])
-                        }
-                    }
-                }
+        com.feliz.medfamilia.ui.components.SettingsChoiceBottomSheet(
+            title = stringResource(R.string.settings_notif_method),
+            subtitle = stringResource(R.string.settings_popup_note),
+            options = listOf(
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "both",
+                    title = stringResource(R.string.settings_popup_both),
+                    description = stringResource(R.string.settings_popup_both_desc),
+                    example = stringResource(R.string.settings_popup_both_ex)
+                ),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "panel",
+                    title = stringResource(R.string.settings_popup_panel),
+                    description = stringResource(R.string.settings_popup_panel_desc),
+                    example = stringResource(R.string.settings_popup_panel_ex)
+                ),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "popup",
+                    title = stringResource(R.string.settings_popup_popup),
+                    description = stringResource(R.string.settings_popup_popup_desc),
+                    example = stringResource(R.string.settings_popup_popup_ex)
+                ),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = "none",
+                    title = stringResource(R.string.settings_popup_none),
+                    description = stringResource(R.string.settings_popup_none_desc),
+                    example = stringResource(R.string.settings_popup_none_ex)
+                )
+            ),
+            selectedValue = popupMode,
+            onSelect = { mode ->
+                popupMode = mode
+                SettingsManager.setPopupMode(mode)
+                NotificationHelper.recreateChannelsForPopupMode(context)
+                showPopupDialog = false
             },
-            confirmButton = { TextButton(onClick = { showPopupDialog = false }) { ActionButtonLabel(stringResource(R.string.action_close), Icons.Default.Close) } })
+            onDismiss = { showPopupDialog = false }
+        )
     }
 
     if (showLanguageDialog) {
@@ -294,29 +327,87 @@ fun SettingsScreen(
         )
     }
 
-    if (showFrequencyDialog) {
-        val freqOptions = listOf("daily", "3_days", "5_days", "weekly", "2_weeks", "off")
-        val freqLabels = listOf(
-            stringResource(R.string.settings_freq_daily),
-            stringResource(R.string.settings_freq_3_days),
-            stringResource(R.string.settings_freq_5_days),
-            stringResource(R.string.settings_freq_weekly),
-            stringResource(R.string.settings_freq_2_weeks),
-            stringResource(R.string.settings_freq_off)
-        )
-        AlertDialog(onDismissRequest = { showFrequencyDialog = false }, shape = RoundedCornerShape(20.dp),
-            title = { Text(stringResource(R.string.settings_reminder_frequency), fontWeight = FontWeight.SemiBold) },
-            text = { Column {
-                Text(stringResource(R.string.settings_reminder_frequency_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                freqOptions.forEachIndexed { index, freq ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { reminderFrequency = freq; SettingsManager.setReminderFrequency(freq); showFrequencyDialog = false }.padding(4.dp)) {
-                        RadioButton(selected = reminderFrequency == freq, onClick = { reminderFrequency = freq; SettingsManager.setReminderFrequency(freq); showFrequencyDialog = false })
-                        Text(freqLabels[index])
+    if (showLeadTimeDialog) {
+        val baseDose = java.time.LocalTime.of(8, 0)
+        val leadOptions = listOf(0, 5, 10, 15, 30, 60, 120)
+        com.feliz.medfamilia.ui.components.SettingsChoiceBottomSheet(
+            title = stringResource(R.string.settings_notif_lead_time),
+            subtitle = stringResource(R.string.settings_notif_lead_time_note),
+            options = leadOptions.map { mins ->
+                val triggerText = com.feliz.medfamilia.util.MedicationFormSpec.formatHhMm(baseDose.minusMinutes(mins.toLong()))
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption(
+                    value = mins,
+                    title = leadTimeLabel(context, mins),
+                    description = if (mins == 0) {
+                        stringResource(R.string.settings_lead_off_desc)
+                    } else {
+                        stringResource(R.string.settings_lead_min_desc)
+                    },
+                    example = if (mins == 0) {
+                        stringResource(R.string.settings_lead_off_ex)
+                    } else {
+                        stringResource(R.string.settings_lead_ex_fmt, triggerText)
                     }
-                }
-            } },
-            confirmButton = { TextButton(onClick = { showFrequencyDialog = false }) { ActionButtonLabel(stringResource(R.string.action_close), Icons.Default.Close) } })
+                )
+            },
+            selectedValue = notifMinutesBefore,
+            onSelect = { mins ->
+                notifMinutesBefore = mins
+                SettingsManager.setNotifMinutesBefore(mins)
+                com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context)
+                showLeadTimeDialog = false
+            },
+            onDismiss = { showLeadTimeDialog = false }
+        )
+    }
+
+    if (showQuietStartPicker) {
+        com.feliz.medfamilia.ui.components.MedTimePickerDialog(
+            initialTime = quietHoursStart,
+            title = stringResource(R.string.settings_quiet_hours_start),
+            onConfirm = { hhMm ->
+                quietHoursStart = hhMm
+                SettingsManager.setQuietHoursStart(hhMm)
+                showQuietStartPicker = false
+            },
+            onDismiss = { showQuietStartPicker = false }
+        )
+    }
+
+    if (showQuietEndPicker) {
+        com.feliz.medfamilia.ui.components.MedTimePickerDialog(
+            initialTime = quietHoursEnd,
+            title = stringResource(R.string.settings_quiet_hours_end),
+            onConfirm = { hhMm ->
+                quietHoursEnd = hhMm
+                SettingsManager.setQuietHoursEnd(hhMm)
+                showQuietEndPicker = false
+            },
+            onDismiss = { showQuietEndPicker = false }
+        )
+    }
+
+    if (showFrequencyDialog) {
+        com.feliz.medfamilia.ui.components.SettingsChoiceBottomSheet(
+            title = stringResource(R.string.settings_reminder_frequency),
+            subtitle = stringResource(R.string.settings_reminder_frequency_note),
+            options = listOf(
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption("daily", stringResource(R.string.settings_freq_daily), stringResource(R.string.settings_freq_daily_desc)),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption("3_days", stringResource(R.string.settings_freq_3_days), stringResource(R.string.settings_freq_3_days_desc)),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption("5_days", stringResource(R.string.settings_freq_5_days), stringResource(R.string.settings_freq_5_days_desc)),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption("weekly", stringResource(R.string.settings_freq_weekly), stringResource(R.string.settings_freq_weekly_desc)),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption("2_weeks", stringResource(R.string.settings_freq_2_weeks), stringResource(R.string.settings_freq_2_weeks_desc)),
+                com.feliz.medfamilia.ui.components.SettingsChoiceOption("off", stringResource(R.string.settings_freq_off), stringResource(R.string.settings_freq_off_desc))
+            ),
+            selectedValue = reminderFrequency,
+            onSelect = { freq ->
+                reminderFrequency = freq
+                SettingsManager.setReminderFrequency(freq)
+                com.feliz.medfamilia.util.PeriodicReminderWorker.syncSchedule(context)
+                showFrequencyDialog = false
+            },
+            onDismiss = { showFrequencyDialog = false }
+        )
     }
 
     if (showPresencePrivacyDialog) {
@@ -420,16 +511,49 @@ fun SettingsScreen(
                 }
 
                 MedSectionCard(title = stringResource(R.string.settings_section_appearance), subtitle = stringResource(R.string.settings_section_appearance_sub), leadingIcon = MedIcons.Palette) {
-                    MedNavRow(icon = MedIcons.DarkMode, title = stringResource(R.string.settings_theme_title), subtitle = when (themeMode) { "dark" -> stringResource(R.string.settings_theme_dark_sub); "light" -> stringResource(R.string.settings_theme_light_sub); else -> stringResource(R.string.settings_theme_system_sub) }) { showThemeDialog = true }
-                    MedNavRow(
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_theme_picker_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_theme_picker_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        ThemeModeSelector(
+                            selectedMode = themeMode,
+                            onSelectMode = { mode ->
+                                SettingsManager.setThemeMode(mode)
+                                val resolvedDark = when (mode) {
+                                    "dark" -> true
+                                    "light" -> false
+                                    else -> systemDark
+                                }
+                                onThemeChanged(resolvedDark)
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = MedTheme.colors.subtleDivider)
+                    com.feliz.medfamilia.ui.components.SettingsChoiceRow(
                         icon = MedIcons.Schedule,
                         title = stringResource(R.string.settings_time_format_title),
-                        subtitle = when (timeFormatMode) {
+                        currentValue = when (timeFormatMode) {
                             "24h" -> stringResource(R.string.settings_time_24h)
                             "system" -> stringResource(R.string.settings_time_system)
                             else -> stringResource(R.string.settings_time_12h)
-                        }
-                    ) { showTimeFormatDialog = true }
+                        },
+                        onClick = { showTimeFormatDialog = true }
+                    )
                     MedNavRow(
                         icon = MedIcons.Language,
                         title = stringResource(R.string.settings_language_title),
@@ -458,21 +582,75 @@ fun SettingsScreen(
                 }
 
                 MedSectionCard(title = stringResource(R.string.settings_section_notifications), subtitle = stringResource(R.string.settings_section_notifications_sub), leadingIcon = MedIcons.Notifications) {
-                    MedSwitchRow(icon = MedIcons.Notifications, title = stringResource(R.string.settings_notif_enable), subtitle = stringResource(R.string.settings_notif_enable_sub), checked = notificaciones, onCheckedChange = { notificaciones = it; SettingsManager.setNotificationsEnabled(it) })
-                    MedNavRow(icon = MedIcons.NotificationsActive, title = stringResource(R.string.settings_notif_method), subtitle = popupModeLabel(context, popupMode)) { showPopupDialog = true }
-                    MedNavRow(icon = MedIcons.Schedule, title = stringResource(R.string.settings_reminder_frequency), subtitle = frequencyLabel(context, reminderFrequency)) { showFrequencyDialog = true }
+                    MedSwitchRow(icon = MedIcons.Notifications, title = stringResource(R.string.settings_notif_enable), subtitle = stringResource(R.string.settings_notif_enable_sub), checked = notificaciones, onCheckedChange = { notificaciones = it; SettingsManager.setNotificationsEnabled(it); com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context) })
+                    com.feliz.medfamilia.ui.components.SettingsChoiceRow(
+                        icon = MedIcons.NotificationsActive,
+                        title = stringResource(R.string.settings_notif_method),
+                        currentValue = popupModeLabel(context, popupMode),
+                        onClick = { showPopupDialog = true }
+                    )
+                    com.feliz.medfamilia.ui.components.SettingsChoiceRow(
+                        icon = MedIcons.Schedule,
+                        title = stringResource(R.string.settings_reminder_frequency),
+                        currentValue = frequencyLabel(context, reminderFrequency),
+                        onClick = { showFrequencyDialog = true }
+                    )
                     Text(stringResource(R.string.settings_configure_individually), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
-                    MedSwitchRow(icon = MedIcons.Medication, title = stringResource(R.string.settings_notif_meds), subtitle = stringResource(R.string.settings_notif_meds_sub), checked = notifMedReminders, enabled = notificaciones, onCheckedChange = { notifMedReminders = it; SettingsManager.setNotifMedRemindersEnabled(it) })
-                    MedSwitchRow(icon = MedIcons.Alarm, title = stringResource(R.string.settings_notif_upcoming), subtitle = stringResource(R.string.settings_notif_upcoming_sub), checked = notifUpcomingDoses, enabled = notificaciones, onCheckedChange = { notifUpcomingDoses = it; SettingsManager.setNotifUpcomingDosesEnabled(it) })
-                    MedSwitchRow(icon = Icons.Default.PendingActions, title = stringResource(R.string.settings_notif_pending), subtitle = stringResource(R.string.settings_notif_pending_sub), checked = notifPendingDoses, enabled = notificaciones, onCheckedChange = { notifPendingDoses = it; SettingsManager.setNotifPendingDosesEnabled(it) })
+                    MedSwitchRow(icon = MedIcons.Medication, title = stringResource(R.string.settings_notif_meds), subtitle = stringResource(R.string.settings_notif_meds_sub), checked = notifMedReminders, enabled = notificaciones, onCheckedChange = { notifMedReminders = it; SettingsManager.setNotifMedRemindersEnabled(it); com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context) })
+                    MedSwitchRow(icon = MedIcons.Alarm, title = stringResource(R.string.settings_notif_upcoming), subtitle = stringResource(R.string.settings_notif_upcoming_sub), checked = notifUpcomingDoses, enabled = notificaciones, onCheckedChange = { notifUpcomingDoses = it; SettingsManager.setNotifUpcomingDosesEnabled(it); com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context) })
+                    if (notificaciones && notifUpcomingDoses) {
+                        com.feliz.medfamilia.ui.components.SettingsChoiceRow(
+                            icon = MedIcons.Schedule,
+                            title = stringResource(R.string.settings_notif_lead_time),
+                            currentValue = leadTimeLabel(context, notifMinutesBefore),
+                            onClick = { showLeadTimeDialog = true }
+                        )
+                    }
+                    MedSwitchRow(icon = Icons.Default.PendingActions, title = stringResource(R.string.settings_notif_pending), subtitle = stringResource(R.string.settings_notif_pending_sub), checked = notifPendingDoses, enabled = notificaciones, onCheckedChange = { notifPendingDoses = it; SettingsManager.setNotifPendingDosesEnabled(it); com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context) })
                     MedSwitchRow(icon = MedIcons.Warning, title = stringResource(R.string.settings_notif_missed), subtitle = stringResource(R.string.settings_notif_missed_sub), checked = notifMissedDoses, enabled = notificaciones, onCheckedChange = { notifMissedDoses = it; SettingsManager.setNotifMissedDosesEnabled(it) })
-                    MedSwitchRow(icon = MedIcons.CalendarMonth, title = stringResource(R.string.settings_notif_treatments), subtitle = stringResource(R.string.settings_notif_treatments_sub), checked = notifTreatmentReminders, enabled = notificaciones, onCheckedChange = { notifTreatmentReminders = it; SettingsManager.setNotifTreatmentRemindersEnabled(it) })
+                    MedSwitchRow(icon = MedIcons.CalendarMonth, title = stringResource(R.string.settings_notif_treatments), subtitle = stringResource(R.string.settings_notif_treatments_sub), checked = notifTreatmentReminders, enabled = notificaciones, onCheckedChange = { notifTreatmentReminders = it; SettingsManager.setNotifTreatmentRemindersEnabled(it); com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context) })
                     MedSwitchRow(icon = MedIcons.Stock, title = stringResource(R.string.settings_notif_stock), subtitle = stringResource(R.string.settings_notif_stock_sub), checked = notifStockAlerts, enabled = notificaciones, onCheckedChange = { notifStockAlerts = it; SettingsManager.setNotifStockAlertsEnabled(it) })
                     MedSwitchRow(icon = MedIcons.Family, title = stringResource(R.string.settings_notif_family), subtitle = stringResource(R.string.settings_notif_family_sub), checked = notifFamily, enabled = notificaciones, onCheckedChange = { notifFamily = it; SettingsManager.setNotifFamilyEnabled(it) })
-                    MedSwitchRow(icon = MedIcons.Info, title = stringResource(R.string.settings_notif_info), subtitle = stringResource(R.string.settings_notif_info_sub), checked = notifInfo, enabled = notificaciones, onCheckedChange = { notifInfo = it; SettingsManager.setNotifInfoEnabled(it) })
-                    MedSwitchRow(icon = MedIcons.Vibration, title = stringResource(R.string.settings_vibration), subtitle = stringResource(R.string.settings_vibration_sub), checked = vibrationEnabled, onCheckedChange = { vibrationEnabled = it; SettingsManager.setVibrationEnabled(it) })
-                    MedSwitchRow(icon = Icons.Default.DoNotDisturb, title = stringResource(R.string.settings_quiet_hours), subtitle = stringResource(R.string.settings_quiet_hours_sub), checked = quietHoursEnabled, onCheckedChange = { quietHoursEnabled = it; SettingsManager.setQuietHoursEnabled(it) })
-                    MedSwitchRow(icon = MedIcons.DateRange, title = stringResource(R.string.settings_weekend_notif), subtitle = stringResource(R.string.settings_weekend_notif_sub), checked = weekendNotifEnabled, showDivider = false, onCheckedChange = { weekendNotifEnabled = it; SettingsManager.setWeekendNotifEnabled(it) })
+                    MedSwitchRow(icon = MedIcons.Info, title = stringResource(R.string.settings_notif_info), subtitle = stringResource(R.string.settings_notif_info_sub), checked = notifInfo, enabled = notificaciones, onCheckedChange = { notifInfo = it; SettingsManager.setNotifInfoEnabled(it); com.feliz.medfamilia.util.PeriodicReminderWorker.syncSchedule(context) })
+                    MedSwitchRow(icon = MedIcons.Vibration, title = stringResource(R.string.settings_vibration), subtitle = stringResource(R.string.settings_vibration_sub), checked = vibrationEnabled, onCheckedChange = { vibrationEnabled = it; SettingsManager.setVibrationEnabled(it); NotificationHelper.ensureChannelsCreated(context) })
+                    MedSwitchRow(
+                        icon = Icons.Default.DoNotDisturb,
+                        title = stringResource(R.string.settings_quiet_hours),
+                        subtitle = if (quietHoursEnabled) {
+                            stringResource(R.string.settings_quiet_hours_sub, quietHoursStart, quietHoursEnd)
+                        } else {
+                            stringResource(R.string.settings_quiet_hours_off_sub)
+                        },
+                        checked = quietHoursEnabled,
+                        enabled = notificaciones,
+                        onCheckedChange = { quietHoursEnabled = it; SettingsManager.setQuietHoursEnabled(it) }
+                    )
+                    if (notificaciones && quietHoursEnabled) {
+                        MedNavRow(icon = MedIcons.Schedule, title = stringResource(R.string.settings_quiet_hours_start), subtitle = quietHoursStart) { showQuietStartPicker = true }
+                        MedNavRow(icon = MedIcons.Schedule, title = stringResource(R.string.settings_quiet_hours_end), subtitle = quietHoursEnd) { showQuietEndPicker = true }
+                    }
+                    MedSwitchRow(icon = MedIcons.DateRange, title = stringResource(R.string.settings_weekend_notif), subtitle = stringResource(R.string.settings_weekend_notif_sub), checked = weekendNotifEnabled, onCheckedChange = { weekendNotifEnabled = it; SettingsManager.setWeekendNotifEnabled(it) })
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        MedNavRow(
+                            icon = MedIcons.Alarm,
+                            title = stringResource(R.string.settings_exact_alarm_title),
+                            subtitle = if (exactAlarmsAllowed) {
+                                stringResource(R.string.settings_exact_alarm_allowed)
+                            } else {
+                                stringResource(R.string.settings_exact_alarm_denied)
+                            }
+                        ) { openExactAlarmSettings() }
+                    }
+                    MedNavRow(
+                        icon = MedIcons.AppPermissions,
+                        title = stringResource(R.string.settings_battery_opt_title),
+                        subtitle = if (batteryUnrestricted) {
+                            stringResource(R.string.settings_battery_opt_unrestricted)
+                        } else {
+                            stringResource(R.string.settings_battery_opt_restricted)
+                        },
+                        showDivider = false
+                    ) { openBatteryOptimizationSettings() }
                 }
 
                 MedSectionCard(
@@ -542,6 +720,13 @@ private fun popupModeLabel(context: android.content.Context, mode: String) = whe
     "popup" -> context.getString(R.string.settings_popup_popup)
     "none" -> context.getString(R.string.settings_popup_none)
     else -> mode
+}
+
+private fun leadTimeLabel(context: android.content.Context, minutes: Int): String = when (minutes) {
+    0 -> context.getString(R.string.settings_lead_time_off)
+    60 -> context.getString(R.string.settings_lead_time_1h)
+    120 -> context.getString(R.string.settings_lead_time_2h)
+    else -> context.getString(R.string.settings_lead_time_min_fmt, minutes)
 }
 
 private fun frequencyLabel(context: android.content.Context, freq: String) = when (freq) {

@@ -87,11 +87,40 @@
     <string name="settings_theme_light_sub">Light</string>
     <string name="settings_theme_dark">Dark theme</string>
     <string name="settings_theme_dark_sub">Dark</string>
+    <string name="settings_theme_system_short">System</string>
+    <string name="settings_theme_picker_title">App theme</string>
+    <string name="settings_theme_picker_subtitle">Choose how you want to view MedFamily</string>
 
     <string name="settings_time_format_title">Time format</string>
     <string name="settings_time_12h">12-hour (AM / PM)</string>
     <string name="settings_time_24h">24-hour (00:00 - 23:59)</string>
     <string name="settings_time_system">Automatic (device default)</string>
+    <string name="settings_time_picker_note">Choose how times appear across schedules, logs, and reminders.</string>
+    <string name="settings_time_12h_desc">Classic clock with AM/PM indicator</string>
+    <string name="settings_time_24h_desc">Military/24-hour clock without AM/PM</string>
+    <string name="settings_time_system_desc">Follows your Android device clock setting</string>
+    <string name="settings_time_preview_12h">2:30 PM</string>
+    <string name="settings_time_preview_24h">14:30</string>
+    <string name="settings_time_preview_fmt">Preview: %1$s</string>
+    <string name="settings_popup_note">Choose how MedFamily alerts you when a reminder arrives.</string>
+    <string name="settings_popup_both_desc">Shows system notification and pop-up banner</string>
+    <string name="settings_popup_both_ex">Best for critical doses</string>
+    <string name="settings_popup_panel_desc">Appears quietly in the notification shade</string>
+    <string name="settings_popup_panel_ex">Less intrusive</string>
+    <string name="settings_popup_popup_desc">Highlights alerts at the top of the screen</string>
+    <string name="settings_popup_popup_ex">High visibility</string>
+    <string name="settings_popup_none_desc">Mutes visual banners (uses Android settings)</string>
+    <string name="settings_popup_none_ex">Manual checking</string>
+    <string name="settings_freq_daily_desc">One summary every day</string>
+    <string name="settings_freq_3_days_desc">Every three days</string>
+    <string name="settings_freq_5_days_desc">Every five days</string>
+    <string name="settings_freq_weekly_desc">Once a week</string>
+    <string name="settings_freq_2_weeks_desc">Every fourteen days</string>
+    <string name="settings_freq_off_desc">No periodic informational summaries</string>
+    <string name="settings_lead_off_desc">Only alerts at the exact scheduled time</string>
+    <string name="settings_lead_off_ex">Ex.: 08:00 → 08:00</string>
+    <string name="settings_lead_min_desc">Advance alert before the scheduled dose</string>
+    <string name="settings_lead_ex_fmt">Ex.: 08:00 → %1$s</string>
 
     <string name="settings_language_title">Language</string>
     <string name="settings_language_dialog_note">Choose your preferred display language. 5 languages are available now, and more are coming soon.</string>
@@ -155,7 +184,7 @@
     <string name="settings_popup_popup">Pop-up windows (POP-UP)</string>
     <string name="settings_popup_none">None</string>
     <string name="settings_reminder_frequency">Reminder frequency</string>
-    <string name="settings_reminder_frequency_note">Only affects periodic informational reminders. Does not change your medication schedules.</string>
+    <string name="settings_reminder_frequency_note">Controls periodic informative summary reminders only. Never modifies your medication schedules or prescribed doses.</string>
     <string name="settings_freq_daily">Daily</string>
     <string name="settings_freq_3_days">Every 3 days</string>
     <string name="settings_freq_5_days">Every 5 days</string>
@@ -167,8 +196,14 @@
     <string name="settings_notif_meds_sub">Alerts to take your doses</string>
     <string name="settings_notif_upcoming">Upcoming doses</string>
     <string name="settings_notif_upcoming_sub">Advance notice before a dose</string>
+    <string name="settings_notif_lead_time">Reminder lead time</string>
+    <string name="settings_notif_lead_time_note">Applies to advance notices before scheduled doses (default: 15 minutes).</string>
+    <string name="settings_lead_time_off">Disabled (notify at dose time only)</string>
+    <string name="settings_lead_time_min_fmt">%1$d minutes before</string>
+    <string name="settings_lead_time_1h">1 hour before</string>
+    <string name="settings_lead_time_2h">2 hours before</string>
     <string name="settings_notif_pending">Pending doses</string>
-    <string name="settings_notif_pending_sub">Reminders for unrecorded doses</string>
+    <string name="settings_notif_pending_sub">Alerts 15 min before and 15 min after window closes</string>
     <string name="settings_notif_missed">Missed doses</string>
     <string name="settings_notif_missed_sub">Alerts when a dose is missed</string>
     <string name="settings_notif_treatments">Appointments &amp; treatments</string>
@@ -182,9 +217,21 @@
     <string name="settings_vibration">Vibration</string>
     <string name="settings_vibration_sub">Vibrate when receiving notifications</string>
     <string name="settings_quiet_hours">Quiet hours</string>
-    <string name="settings_quiet_hours_sub">Respect configured silent mode</string>
+    <string name="settings_quiet_hours_sub">Silences sound and vibration for non-critical notices (%1$s – %2$s). Medical alarms are always preserved.</string>
+    <string name="settings_quiet_hours_off_sub">Mute sound and vibration for non-critical notices during a custom time window</string>
+    <string name="settings_quiet_hours_start">Quiet hours start</string>
+    <string name="settings_quiet_hours_end">Quiet hours end</string>
+    <string name="settings_notif_followup_title">Dose follow-up reminders</string>
+    <string name="settings_notif_followup_note">Controls repeat alerts while a dose stays pending. Does not change prescribed doses or times.</string>
+    <string name="settings_followup_once">Once (no repeats)</string>
+    <string name="settings_followup_moderate">Moderate (every 15 min, up to 2 repeats)</string>
+    <string name="settings_followup_high">High (every 15 min, up to 3 repeats)</string>
+    <string name="notif_channel_quiet_info_name">MedFamily Quiet Notices</string>
+    <string name="notif_channel_quiet_info_desc">Low-priority channel without sound or vibration for non-critical notices during quiet hours</string>
+    <string name="notif_periodic_summary_title">MedFamily Summary</string>
+    <string name="notif_periodic_summary_body">You have %1$d active treatments. Open MedFamily to review your schedule.</string>
     <string name="settings_weekend_notif">Weekend notifications</string>
-    <string name="settings_weekend_notif_sub">Receive alerts on Saturdays and Sundays</string>
+    <string name="settings_weekend_notif_sub">Applies only to informative notices; doses and treatments are always alerted</string>
 
     <string name="settings_section_privacy">Privacy &amp; security</string>
     <string name="settings_section_privacy_sub">Data protection and permissions</string>
@@ -207,6 +254,12 @@
     <string name="settings_audit_log_sub">View sensitive family actions</string>
     <string name="settings_system_permissions">System permissions</string>
     <string name="settings_system_permissions_sub">Open Android notification settings</string>
+    <string name="settings_exact_alarm_title">Exact alarms</string>
+    <string name="settings_exact_alarm_allowed">Allowed · Dose alerts fire on time</string>
+    <string name="settings_exact_alarm_denied">Disabled · Tap to allow on-time alerts</string>
+    <string name="settings_battery_opt_title">Battery optimization</string>
+    <string name="settings_battery_opt_unrestricted">Unrestricted · Reminders stay reliable</string>
+    <string name="settings_battery_opt_restricted">Optimized · Tap to prevent delayed alerts</string>
 
     <string name="settings_section_help">Help &amp; information</string>
     <string name="settings_section_help_sub">Learn and get support</string>
@@ -320,6 +373,8 @@
     <string name="notif_channel_chat_name">Family chat messages</string>
     <string name="notif_alarm_before">In 15 minutes: %1$s</string>
     <string name="notif_alarm_at_time">Time to take: %1$s</string>
+    <string name="notif_alarm_pre_close">15 min left to record: %1$s</string>
+    <string name="notif_alarm_post_close">Unrecorded after window closed: %1$s</string>
     <string name="notif_alarm_reminder">Reminder: %1$s not recorded</string>
     <string name="notif_alarm_final">Last chance: %1$s</string>
 
@@ -5205,6 +5260,8 @@
     <string name="rcv_reply_err">Could not send reply.</string>
     <string name="rcv_action_err">Could not complete action.</string>
     <string name="rcv_pending_reminder">You have a pending reminder.</string>
+    <string name="notif_fam_med_title_fallback">MedFamily - Family activity</string>
+    <string name="notif_fam_med_lockscreen_body">New family medical activity. Open MedFamily to view details.</string>
     <string name="svc_fg_channel_name">MedFamily Service</string>
     <string name="svc_fg_channel_desc">Active reminder service</string>
     <string name="svc_fg_title">MedFamily active</string>

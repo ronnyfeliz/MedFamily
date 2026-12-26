@@ -671,6 +671,7 @@ fun StockScreen(
                             val userName = repository.getUserName(currentUserId)
                             val mensaje = context.getString(R.string.stk_notif_restock_by, userName, outcome.medicationName, hora)
                             runCatching {
+                                val nowMs = System.currentTimeMillis()
                                 repository.getFamilyMembers(outcome.familyId)
                                     .filter { it.uid != currentUserId }
                                     .forEach { member ->
@@ -679,32 +680,44 @@ fun StockScreen(
                                                 id = java.util.UUID.randomUUID().toString(),
                                                 userId = member.uid,
                                                 familyId = outcome.familyId,
+                                                medicationId = outcome.medicationId,
+                                                type = "stock",
+                                                targetRoute = "stock",
                                                 mensaje = mensaje,
                                                 fecha = DateTimeUtils.getTodayString(),
                                                 hora = hora,
-                                                leido = false
+                                                leido = false,
+                                                createdAt = nowMs
                                             )
                                         )
                                     }
                             }
                         } else if (currentUserId.isNotBlank()) {
                             runCatching {
+                                val nid = java.util.UUID.randomUUID().toString()
+                                com.feliz.medfamilia.util.FamilyMedicationNotifier.markLocallyHandled(nid)
                                 repository.saveNotification(
                                     com.feliz.medfamilia.data.model.AppNotification(
-                                        id = java.util.UUID.randomUUID().toString(),
+                                        id = nid,
                                         userId = currentUserId,
                                         familyId = "",
+                                        medicationId = outcome.medicationId,
+                                        type = "stock",
+                                        targetRoute = "stock",
                                         mensaje = context.getString(R.string.stk_notif_restock, outcome.medicationName),
                                         fecha = DateTimeUtils.getTodayString(),
                                         hora = hora,
-                                        leido = false
+                                        leido = false,
+                                        createdAt = System.currentTimeMillis()
                                     )
                                 )
                             }
                         }
                         NotificationHelper.showStockNotification(
-                            context,
-                            context.getString(R.string.stk_notif_restock, outcome.medicationName)
+                            context = context,
+                            mensaje = context.getString(R.string.stk_notif_restock, outcome.medicationName),
+                            familyId = outcome.familyId,
+                            medicationId = outcome.medicationId
                         )
                         val addedLabel = MedicationFormSpec.formatStockWithUnit(outcome.addedQuantity, outcome.inventoryUnit, target.tipo)
                         val totalLabel = MedicationFormSpec.formatStockWithUnit(outcome.newStock, outcome.inventoryUnit, target.tipo)
@@ -749,37 +762,58 @@ fun StockScreen(
                                 val userName = repository.getUserName(currentUserId)
                                 val mensaje = context.getString(R.string.stk_notif_oos_by, confirmed.medicationName, userName, hora)
                                 val members = repository.getFamilyMembers(confirmed.familyId)
+                                val nowMs = System.currentTimeMillis()
                                 members.filter { it.uid != currentUserId }.forEach { member ->
                                     repository.saveNotification(
                                         com.feliz.medfamilia.data.model.AppNotification(
                                             id = java.util.UUID.randomUUID().toString(),
                                             userId = member.uid,
                                             familyId = confirmed.familyId,
+                                            medicationId = confirmed.medicationId,
+                                            type = "stock",
+                                            targetRoute = "stock",
                                             mensaje = mensaje,
                                             fecha = DateTimeUtils.getTodayString(),
                                             hora = hora,
-                                            leido = false
+                                            leido = false,
+                                            createdAt = nowMs
                                         )
                                     )
                                 }
                             } else {
                                 val mensaje = context.getString(R.string.stk_notif_oos, confirmed.medicationName)
+                                val nid = java.util.UUID.randomUUID().toString()
+                                com.feliz.medfamilia.util.FamilyMedicationNotifier.markLocallyHandled(nid)
                                 repository.saveNotification(
                                     com.feliz.medfamilia.data.model.AppNotification(
-                                        id = java.util.UUID.randomUUID().toString(),
+                                        id = nid,
                                         userId = currentUserId,
                                         familyId = "",
+                                        medicationId = confirmed.medicationId,
+                                        type = "stock",
+                                        targetRoute = "stock",
                                         mensaje = mensaje,
                                         fecha = DateTimeUtils.getTodayString(),
                                         hora = hora,
-                                        leido = false
+                                        leido = false,
+                                        createdAt = System.currentTimeMillis()
                                     )
                                 )
                             }
-                            NotificationHelper.showStockNotification(context, context.getString(R.string.stk_notif_oos, confirmed.medicationName))
+                            NotificationHelper.showStockNotification(
+                                context = context,
+                                mensaje = context.getString(R.string.stk_notif_oos, confirmed.medicationName),
+                                familyId = confirmed.familyId,
+                                medicationId = confirmed.medicationId
+                            )
                         } else {
                             repository.markMedicationOutOfStock(confirmed.medicationId)
-                            NotificationHelper.showStockNotification(context, context.getString(R.string.stk_notif_oos, confirmed.medicationName))
+                            NotificationHelper.showStockNotification(
+                                context = context,
+                                mensaje = context.getString(R.string.stk_notif_oos, confirmed.medicationName),
+                                familyId = confirmed.familyId,
+                                medicationId = confirmed.medicationId
+                            )
                             viewModel.loadData(patientId)
                         }
                         Toast.makeText(context, context.getString(R.string.stk_toast_oos_kept, confirmed.medicationName), Toast.LENGTH_SHORT).show()

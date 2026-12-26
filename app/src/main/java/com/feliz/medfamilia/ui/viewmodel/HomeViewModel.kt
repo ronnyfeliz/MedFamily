@@ -502,7 +502,14 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                     checkLowStock(log.medicationId, com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId]))
                 }
 
-                NotificationHelper.cancelAllAlarms(context, log.medicationId)
+                NotificationHelper.cancelDoseAlarms(
+                    context = context,
+                    medicationId = log.medicationId,
+                    treatmentId = log.treatmentId,
+                    date = log.fecha,
+                    scheduleId = log.scheduleId,
+                    horaProgramada = log.horaProgramada
+                )
 
                 val medName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
                 val extraMotivo = cleanReason?.let { " · Fuera de horario ($it)" } ?: ""
@@ -521,18 +528,16 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                     notifyFamilyMembers(notifMensaje, log.familyId, log.treatmentId, log.medicationId, "paciente_principal", log.logId, "dose_taken")
                 }
 
-                if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showTakenNotification(
-                        context = context,
-                        userName = currentUserName,
-                        medicationName = medName,
-                        hora = horaReal,
-                        familyId = log.familyId,
-                        treatmentId = log.treatmentId,
-                        patientId = "paciente_principal",
-                        medicationId = log.medicationId
-                    )
-                }
+                NotificationHelper.showTakenNotification(
+                    context = context,
+                    userName = currentUserName,
+                    medicationName = medName,
+                    hora = horaReal,
+                    familyId = log.familyId,
+                    treatmentId = log.treatmentId,
+                    patientId = "paciente_principal",
+                    medicationId = log.medicationId
+                )
 
                 if (log.treatmentId.isNotBlank()) {
                     val completion = withContext(Dispatchers.IO) {
@@ -599,6 +604,15 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                 }
                 _uiState.value = _uiState.value.copy(logs = updatedLogs)
 
+                NotificationHelper.cancelDoseAlarms(
+                    context = context,
+                    medicationId = log.medicationId,
+                    treatmentId = log.treatmentId,
+                    date = log.fecha,
+                    scheduleId = log.scheduleId,
+                    horaProgramada = log.horaProgramada
+                )
+
                 val currentUserName = _uiState.value.userNames[userId] ?: repository.getUserName(userId)
                 val medicationName = com.feliz.medfamilia.util.MedicationDisplay.name(log.medicationName, _uiState.value.medicationNames[log.medicationId])
                 val notifMensaje = if (log.familyId.isNotBlank()) "$currentUserName reportó que $medicationName no fue tomado. Razón: $razon" else "Se marcó como no administrado $medicationName - $razon"
@@ -614,12 +628,10 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                 if (log.familyId.isNotBlank()) {
                     notifyFamilyMembers(notifMensaje, log.familyId, log.treatmentId, log.medicationId, "paciente_principal", log.logId, "dose_missed")
                 }
-                if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showNotTakenNotification(
-                        context, currentUserName, medicationName, razon, log.familyId,
-                        log.treatmentId, "paciente_principal", log.medicationId
-                    )
-                }
+                NotificationHelper.showNotTakenNotification(
+                    context, currentUserName, medicationName, razon, log.familyId,
+                    log.treatmentId, "paciente_principal", log.medicationId
+                )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
             }
@@ -724,25 +736,26 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                     )
                 }
 
-                if (SettingsManager.areNotificationsEnabled()) {
-                    NotificationHelper.showReversalNotification(
-                        context = context,
-                        patientName = reversal.patientName,
-                        medicationName = medName,
-                        previousState = reversal.previousState,
-                        newState = reversal.newState,
-                        actorName = reversal.actorName,
-                        date = reversal.date,
-                        time = reversal.time,
-                        reason = reversal.reason,
-                        familyId = log.familyId,
-                        treatmentId = log.treatmentId,
-                        medicationId = log.medicationId,
-                        logId = log.logId
-                    )
-                }
+                NotificationHelper.showReversalNotification(
+                    context = context,
+                    patientName = reversal.patientName,
+                    medicationName = medName,
+                    previousState = reversal.previousState,
+                    newState = reversal.newState,
+                    actorName = reversal.actorName,
+                    date = reversal.date,
+                    time = reversal.time,
+                    reason = reversal.reason,
+                    familyId = log.familyId,
+                    treatmentId = log.treatmentId,
+                    medicationId = log.medicationId,
+                    logId = log.logId
+                )
 
                 loadData(patientId)
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { repository.syncDeviceReminders(context) }
+                }
                 if (reversal.newState == "TOMADO" && log.treatmentId.isNotBlank()) {
                     val completion = withContext(Dispatchers.IO) {
                         repository.checkAndCompleteTreatment(log.treatmentId)
@@ -832,8 +845,17 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                 } else {
                     "$medicationName fue marcado como agotado por $userName a las $hora"
                 }
-                addNotification(mensaje)
-                NotificationHelper.showStockNotification(context, mensaje)
+                addNotification(
+                    mensaje = mensaje,
+                    medicationId = medicationId,
+                    type = "stock",
+                    targetRoute = "stock"
+                )
+                NotificationHelper.showStockNotification(
+                    context = context,
+                    mensaje = mensaje,
+                    medicationId = medicationId
+                )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
             }
@@ -863,9 +885,11 @@ class HomeViewModel(private val context: Context) : ViewModel() {
                     else -> "notifications"
                 }
             }
-            NotificationHistory.add(mensaje, userId, effectiveFamilyId, treatmentId, type, resolvedRoute, medicationId, patientId, logId)
+            val notifId = java.util.UUID.randomUUID().toString()
+            NotificationHistory.add(mensaje, userId, effectiveFamilyId, treatmentId, type, resolvedRoute, medicationId, patientId, logId, id = notifId)
+            com.feliz.medfamilia.util.FamilyMedicationNotifier.markLocallyHandled(notifId)
             val notif = com.feliz.medfamilia.data.model.AppNotification(
-                id = java.util.UUID.randomUUID().toString(),
+                id = notifId,
                 userId = userId,
                 familyId = effectiveFamilyId,
                 treatmentId = treatmentId,
@@ -945,7 +969,12 @@ class HomeViewModel(private val context: Context) : ViewModel() {
         val tipo = _uiState.value.medicationTipos[medicationId] ?: ""
         if (tipo == "pastilla" && cantidad <= 5.0 && cantidad > 0.0) {
             val cantInt = if (cantidad % 1.0 == 0.0) cantidad.toInt().toString() else cantidad.toString()
-            addNotification("Stock bajo: $nombre ($cantInt $tipo restantes)")
+            addNotification(
+                mensaje = "Stock bajo: $nombre ($cantInt $tipo restantes)",
+                medicationId = medicationId,
+                type = "stock",
+                targetRoute = "stock"
+            )
         }
     }
 }

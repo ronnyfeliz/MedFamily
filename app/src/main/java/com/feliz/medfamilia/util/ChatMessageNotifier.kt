@@ -61,6 +61,7 @@ object ChatMessageNotifier {
 
     // Canal NUEVO e independiente: Android no permite cambiar el sonido de un canal existente.
     const val CHANNEL_CHAT_MESSAGES_ID = "med_familia_chat_messages_v1"
+    const val CHANNEL_CHAT_MESSAGES_ID_NO_VIB = "${CHANNEL_CHAT_MESSAGES_ID}${NotificationHelper.NO_VIB_SUFFIX}"
     const val CHANNEL_CHAT_MESSAGES_NAME = "Mensajes del chat familiar"
 
     const val KEY_REPLY_TEXT = "key_chat_reply_text"
@@ -106,7 +107,9 @@ object ChatMessageNotifier {
     fun createChatChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (manager.getNotificationChannel(CHANNEL_CHAT_MESSAGES_ID) != null) return
+            val needBase = manager.getNotificationChannel(CHANNEL_CHAT_MESSAGES_ID) == null
+            val needNoVib = manager.getNotificationChannel(CHANNEL_CHAT_MESSAGES_ID_NO_VIB) == null
+            if (!needBase && !needNoVib) return
 
             val soundUri = NotificationHelper.getResourceUri(context, R.raw.chat_message_notification)
             val audioAttributes = AudioAttributes.Builder()
@@ -115,19 +118,36 @@ object ChatMessageNotifier {
                 .build()
 
             val lctx = AppLocaleManager.localizedContext(context)
-            val channel = NotificationChannel(
-                CHANNEL_CHAT_MESSAGES_ID,
-                lctx.getString(R.string.notif_channel_chat_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = lctx.getString(R.string.notif_chat_channel_desc)
-                setSound(soundUri, audioAttributes)
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 180, 100, 180)
-                setShowBadge(true)
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            if (needBase) {
+                val channel = NotificationChannel(
+                    CHANNEL_CHAT_MESSAGES_ID,
+                    lctx.getString(R.string.notif_channel_chat_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = lctx.getString(R.string.notif_chat_channel_desc)
+                    setSound(soundUri, audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 180, 100, 180)
+                    setShowBadge(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                }
+                manager.createNotificationChannel(channel)
             }
-            manager.createNotificationChannel(channel)
+            if (needNoVib) {
+                val noVibChannel = NotificationChannel(
+                    CHANNEL_CHAT_MESSAGES_ID_NO_VIB,
+                    lctx.getString(R.string.notif_channel_chat_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = lctx.getString(R.string.notif_chat_channel_desc)
+                    setSound(soundUri, audioAttributes)
+                    enableVibration(false)
+                    vibrationPattern = null
+                    setShowBadge(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                }
+                manager.createNotificationChannel(noVibChannel)
+            }
         }
     }
 
@@ -520,30 +540,40 @@ object ChatMessageNotifier {
             mutePi
         ).build()
 
+        val prefsSnapshot = MedicationNotificationPolicy.currentPreferencesSnapshot()
+        val quietChat = MedicationNotificationPolicy.shouldSilenceForQuietHours(prefsSnapshot, "chat_message")
+        val effectiveChatChannel = if (quietChat) {
+            NotificationHelper.CHANNEL_INFO_QUIET_ID
+        } else {
+            NotificationHelper.resolveChannelId(CHANNEL_CHAT_MESSAGES_ID, prefsSnapshot.vibrationEnabled)
+        }
+
         // Versión pública segura para pantalla bloqueada (oculta remitente, grupo y texto)
-        val publicNotification = NotificationCompat.Builder(context, CHANNEL_CHAT_MESSAGES_ID)
+        val publicNotification = NotificationCompat.Builder(context, effectiveChatChannel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(ChatNotificationPolicy.buildSafeLockScreenTitle())
             .setContentText(ChatNotificationPolicy.buildSafeLockScreenBody(lctx, unreadIncomingCount))
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_CHAT_MESSAGES_ID)
+        val notificationBuilder = NotificationCompat.Builder(context, effectiveChatChannel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setStyle(messagingStyle)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(if (quietChat) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+            .setSilent(quietChat)
             .setGroup("medfamily_chat_group_$fid")
             .setNumber(unreadIncomingCount)
             .setContentIntent(tapPi)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(alertOnce)
+            .setOnlyAlertOnce(alertOnce || quietChat)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicNotification)
             .addAction(replyAction)
             .addAction(readAction)
             .addAction(muteAction)
-            .build()
+        NotificationHelper.applyVibrationPreference(notificationBuilder, prefsSnapshot.vibrationEnabled && !quietChat)
+        val notification = notificationBuilder.build()
 
         try {
             NotificationManagerCompat.from(context).notify(notificationIdForFamily(fid), notification)

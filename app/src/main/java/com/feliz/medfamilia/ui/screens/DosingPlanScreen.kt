@@ -490,6 +490,7 @@ fun DosingPlanScreen(
                             val res = repository.saveAdministrationPlan(plan)
                             isSaving = false
                             if (res.isSuccess) {
+                                com.feliz.medfamilia.util.ReminderRescheduleWorker.enqueueNow(context)
                                 Toast.makeText(context, context.getString(R.string.dosing_saved_toast), Toast.LENGTH_SHORT).show()
                                 onBack()
                             } else {

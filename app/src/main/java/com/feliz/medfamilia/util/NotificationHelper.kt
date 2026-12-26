@@ -49,15 +49,58 @@ object NotificationHelper {
     }
 
 
+    const val NO_VIB_SUFFIX = "_novib"
     const val CHANNEL_ID = "med_familia_channel"
+    const val CHANNEL_ID_NO_VIB = "${CHANNEL_ID}$NO_VIB_SUFFIX"
     const val CHANNEL_NAME = "MedFamily Recordatorios"
     const val CHANNEL_TAKEN_ID = "med_familia_taken_channel"
+    const val CHANNEL_TAKEN_ID_NO_VIB = "${CHANNEL_TAKEN_ID}$NO_VIB_SUFFIX"
     const val CHANNEL_NOT_TAKEN_ID = "med_familia_not_taken_channel"
+    const val CHANNEL_NOT_TAKEN_ID_NO_VIB = "${CHANNEL_NOT_TAKEN_ID}$NO_VIB_SUFFIX"
     const val CHANNEL_STOCK_ID = "med_familia_stock_channel"
+    const val CHANNEL_STOCK_ID_NO_VIB = "${CHANNEL_STOCK_ID}$NO_VIB_SUFFIX"
+    const val CHANNEL_INFO_QUIET_ID = "med_familia_info_quiet_channel"
+
+    /**
+     * Resuelve el canal efectivo respetando `SettingsManager.isVibrationEnabled()`.
+     * En Android 8+ la vibración es inmutable por canal; usar pares `*_novib` garantiza
+     * que desactivar vibración surta efecto real sin recrear ni perder ajustes del canal base.
+     */
+    fun resolveChannelId(
+        baseChannelId: String,
+        vibrationEnabled: Boolean = SettingsManager.isVibrationEnabled()
+    ): String {
+        if (vibrationEnabled || baseChannelId == CHANNEL_INFO_QUIET_ID || baseChannelId.endsWith(NO_VIB_SUFFIX)) {
+            return baseChannelId
+        }
+        return "$baseChannelId$NO_VIB_SUFFIX"
+    }
+
+    /**
+     * Ajusta los parámetros de vibración del NotificationCompat.Builder para compatibilidad
+     * con Android < 8 y para evitar que `DEFAULT_ALL` vuelva a activar `DEFAULT_VIBRATE`.
+     */
+    fun applyVibrationPreference(
+        builder: NotificationCompat.Builder,
+        vibrationEnabled: Boolean,
+        includeSoundAndLightsDefaults: Boolean = false
+    ): NotificationCompat.Builder {
+        if (vibrationEnabled) {
+            if (includeSoundAndLightsDefaults) {
+                builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+            }
+        } else {
+            builder.setVibrate(longArrayOf(0L))
+            if (includeSoundAndLightsDefaults) {
+                builder.setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_LIGHTS)
+            }
+        }
+        return builder
+    }
 
     private const val SOUND_CACHE_DIR = "notification_sounds"
     private const val CHANNEL_VERSION_PREF = "channel_version"
-    private const val CURRENT_CHANNEL_VERSION = 4
+    private const val CURRENT_CHANNEL_VERSION = 5
 
     fun getResourceUri(context: Context, rawResId: Int): Uri {
         return try {
@@ -89,7 +132,86 @@ object NotificationHelper {
             createNotificationChannel(context)
             prefs.edit().putInt(CHANNEL_VERSION_PREF, CURRENT_CHANNEL_VERSION).apply()
         }
+        ensureNoVibChannelsCreated(context)
         ChatMessageNotifier.createChatChannel(context)
+    }
+
+    private fun ensureNoVibChannelsCreated(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val missing = listOf(
+            CHANNEL_ID_NO_VIB,
+            CHANNEL_TAKEN_ID_NO_VIB,
+            CHANNEL_NOT_TAKEN_ID_NO_VIB,
+            CHANNEL_STOCK_ID_NO_VIB
+        ).any { manager.getNotificationChannel(it) == null }
+        if (!missing) return
+
+        val lctx = AppLocaleManager.localizedContext(context)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val popupMode = SettingsManager.getPopupMode()
+        val reminderSoundUri = getResourceUri(context, R.raw.notification_med)
+
+        if (manager.getNotificationChannel(CHANNEL_ID_NO_VIB) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID_NO_VIB,
+                    lctx.getString(R.string.notif_channel_reminders_name),
+                    getImportanceForPopup(popupMode)
+                ).apply {
+                    description = lctx.getString(R.string.notif_channel_reminders_desc)
+                    setSound(reminderSoundUri, audioAttributes)
+                    enableVibration(false)
+                    vibrationPattern = null
+                }
+            )
+        }
+        if (manager.getNotificationChannel(CHANNEL_TAKEN_ID_NO_VIB) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_TAKEN_ID_NO_VIB,
+                    lctx.getString(R.string.notif_channel_taken_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = lctx.getString(R.string.notif_channel_taken_desc)
+                    setSound(getResourceUri(context, R.raw.sound_tomado), audioAttributes)
+                    enableVibration(false)
+                    vibrationPattern = null
+                }
+            )
+        }
+        if (manager.getNotificationChannel(CHANNEL_NOT_TAKEN_ID_NO_VIB) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_NOT_TAKEN_ID_NO_VIB,
+                    lctx.getString(R.string.notif_channel_not_taken_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = lctx.getString(R.string.notif_channel_not_taken_desc)
+                    setSound(getResourceUri(context, R.raw.sound_no_tomado), audioAttributes)
+                    enableVibration(false)
+                    vibrationPattern = null
+                }
+            )
+        }
+        if (manager.getNotificationChannel(CHANNEL_STOCK_ID_NO_VIB) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_STOCK_ID_NO_VIB,
+                    lctx.getString(R.string.notif_channel_stock_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = lctx.getString(R.string.notif_channel_stock_desc)
+                    setSound(reminderSoundUri, audioAttributes)
+                    enableVibration(false)
+                    vibrationPattern = null
+                    setShowBadge(false)
+                }
+            )
+        }
     }
 
     fun createNotificationChannel(context: Context) {
@@ -138,10 +260,21 @@ object NotificationHelper {
                 setShowBadge(false)
             }
 
+            val quietInfoChannel = NotificationChannel(
+                CHANNEL_INFO_QUIET_ID, lctx.getString(R.string.notif_channel_quiet_info_name), NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = lctx.getString(R.string.notif_channel_quiet_info_desc)
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(true)
+            }
+
             manager.createNotificationChannel(reminderChannel)
             manager.createNotificationChannel(takenChannel)
             manager.createNotificationChannel(notTakenChannel)
             manager.createNotificationChannel(stockChannel)
+            manager.createNotificationChannel(quietInfoChannel)
+            ensureNoVibChannelsCreated(context)
             ChatMessageNotifier.createChatChannel(context)
         }
     }
@@ -154,21 +287,78 @@ object NotificationHelper {
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
+            val importance = getImportanceForPopup(SettingsManager.getPopupMode())
+            val soundUri = getResourceUri(context, R.raw.notification_med)
             manager.deleteNotificationChannel(CHANNEL_ID)
             manager.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_ID, lctx.getString(R.string.notif_channel_reminders_name), getImportanceForPopup(SettingsManager.getPopupMode())
+                    CHANNEL_ID, lctx.getString(R.string.notif_channel_reminders_name), importance
                 ).apply {
                     description = lctx.getString(R.string.notif_channel_reminders_desc)
-                    setSound(getResourceUri(context, R.raw.notification_med), audioAttributes)
+                    setSound(soundUri, audioAttributes)
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0, 500, 200, 500)
+                }
+            )
+            manager.deleteNotificationChannel(CHANNEL_ID_NO_VIB)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID_NO_VIB, lctx.getString(R.string.notif_channel_reminders_name), importance
+                ).apply {
+                    description = lctx.getString(R.string.notif_channel_reminders_desc)
+                    setSound(soundUri, audioAttributes)
+                    enableVibration(false)
+                    vibrationPattern = null
                 }
             )
         }
     }
 
     private const val ALARM_KEYS_PREFS = "medfamilia_alarm_keys"
+    private const val REGISTRY_SET_KEY = "scheduled_entries_v2"
+
+    private fun readRegistry(context: Context): MutableMap<String, ScheduledAlarmEntry> {
+        val prefs = context.getSharedPreferences(ALARM_KEYS_PREFS, Context.MODE_PRIVATE)
+        val rawSet = prefs.getStringSet(REGISTRY_SET_KEY, emptySet()).orEmpty()
+        val map = LinkedHashMap<String, ScheduledAlarmEntry>()
+        rawSet.forEach { raw ->
+            ScheduledAlarmEntry.decode(raw)?.let { entry ->
+                map[entry.occurrenceKey] = entry
+            }
+        }
+        return map
+    }
+
+    private fun writeRegistry(context: Context, entries: Map<String, ScheduledAlarmEntry>) {
+        val prefs = context.getSharedPreferences(ALARM_KEYS_PREFS, Context.MODE_PRIVATE)
+        val encoded = entries.values.map { it.encode() }.toSet()
+        prefs.edit().putStringSet(REGISTRY_SET_KEY, encoded).apply()
+    }
+
+    private fun cancelAlarmEntry(context: Context, entry: ScheduledAlarmEntry) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        entry.slotTypes.forEach { slotType ->
+            val intent = Intent(context, AlarmReceiver::class.java)
+            val requestCode = MedicationNotificationPolicy.buildAlarmRequestCode(entry.occurrenceKey, slotType)
+            val pendingIntent = PendingIntent.getBroadcast(
+                context, requestCode, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+    }
+
+    private fun buildPublicLockscreenNotification(
+        context: Context,
+        channelId: String,
+        bodyResId: Int = R.string.rcv_pending_reminder
+    ) = NotificationCompat.Builder(context, channelId)
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle("MedFamily")
+        .setContentText(AppLocaleManager.localizedContext(context).getString(bodyResId))
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .build()
 
     fun scheduleAllAlarms(
         context: Context,
@@ -177,9 +367,14 @@ object NotificationHelper {
         horaProgramada: String,
         ventanaFin: String
     ) {
-        scheduleAllAlarms(context, medicationId, medicationName, horaProgramada, ventanaFin, "", "paciente_principal", "", "", "")
+        scheduleAllAlarms(context, medicationId, medicationName, horaProgramada, ventanaFin, "", "paciente_principal", "", "", "", LocalDate.now())
     }
 
+    /**
+     * Programa alarmas únicas por (treatmentId, medicationId, scheduleKey, date, horaProgramada)
+     * respetando las preferencias individuales y evitando colisiones o alarmas duplicadas.
+     * Devuelve el conjunto de claves de ocurrencia efectivamente programadas.
+     */
     fun scheduleAllAlarms(
         context: Context,
         medicationId: String,
@@ -190,39 +385,111 @@ object NotificationHelper {
         patientId: String,
         familyId: String,
         logId: String = "",
-        scheduleKey: String = ""
-    ) {
-        if (!SettingsManager.areNotificationsEnabled()) return
-        val effectiveKey = scheduleKey.ifBlank { horaProgramada.trim() }
-        val hora = DateTimeUtils.parseHourMinuteOrNull(horaProgramada) ?: return
+        scheduleKey: String = "",
+        targetDate: LocalDate = LocalDate.now(),
+        skipPastTimes: Boolean = false,
+        doseLabel: String = "",
+        treatmentName: String = "",
+        minutesBefore: Int = SettingsManager.getNotifMinutesBefore()
+    ): Set<String> {
+        val prefs = MedicationNotificationPolicy.currentPreferencesSnapshot()
+        val isTreatment = treatmentId.isNotBlank()
+        if (!MedicationNotificationPolicy.shouldScheduleMedicationSource(prefs, isTreatment)) {
+            return emptySet()
+        }
+        val hora = DateTimeUtils.parseHourMinuteOrNull(horaProgramada) ?: return emptySet()
         val fin = DateTimeUtils.parseHourMinuteOrNull(ventanaFin) ?: hora
-        val today = LocalDate.now()
+        val normHora = MedicationFormSpec.formatHhMm(hora)
+        val effectiveKey = scheduleKey.ifBlank { normHora }
+        val dateStr = targetDate.toString()
+        val occurrenceKey = MedicationNotificationPolicy.buildOccurrenceKey(
+            medicationId = medicationId,
+            treatmentId = treatmentId,
+            scheduleKey = effectiveKey,
+            date = dateStr,
+            timeHhMm = normHora
+        )
 
         val lctx = AppLocaleManager.localizedContext(context)
-        registerAlarmKey(context, medicationId, effectiveKey)
-        MedicationFormSpec.computeAlarmSlots(hora, fin).forEach { slot ->
+        val displayLabel = MedicationFormSpec.formatAlarmDisplayLabel(
+            medicationName = medicationName,
+            doseLabel = doseLabel,
+            treatmentName = treatmentName
+        )
+        val nowMillis = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
+        val scheduledSlots = mutableSetOf<String>()
+
+        MedicationFormSpec.computeAlarmSlots(
+            hora = hora,
+            fin = fin,
+            minutesBefore = minutesBefore
+        ).forEach { slot ->
+            if (!MedicationNotificationPolicy.shouldAllowAlarmSlot(prefs, slot.type, isTreatment)) {
+                return@forEach
+            }
+            val triggerDateTime = MedicationFormSpec.computeSlotTriggerDateTime(
+                targetDate = targetDate,
+                hora = hora,
+                offsetMinutes = slot.offsetMinutes
+            )
+            var triggerTime = triggerDateTime
+                .atZone(zoneId)
+                .toInstant()
+                .toEpochMilli()
+            if (triggerTime <= nowMillis) {
+                if (skipPastTimes) return@forEach
+                triggerTime = triggerDateTime.plusDays(1)
+                    .atZone(zoneId)
+                    .toInstant()
+                    .toEpochMilli()
+            }
             val msg = when (slot.type) {
-                "ANTES" -> lctx.getString(R.string.notif_alarm_before, medicationName)
-                "HORA" -> lctx.getString(R.string.notif_alarm_at_time, medicationName)
-                "REC1", "REC2" -> lctx.getString(R.string.notif_alarm_reminder, medicationName)
-                "FINAL" -> lctx.getString(R.string.notif_alarm_final, medicationName)
-                else -> "${slot.messagePrefix}: $medicationName"
+                "ANTES" -> if (minutesBefore == 15) {
+                    lctx.getString(R.string.notif_alarm_before, displayLabel)
+                } else {
+                    "${slot.messagePrefix}: $displayLabel"
+                }
+                "HORA" -> lctx.getString(R.string.notif_alarm_at_time, displayLabel)
+                "PRE_CLOSE" -> lctx.getString(R.string.notif_alarm_pre_close, displayLabel)
+                "POST_CLOSE" -> lctx.getString(R.string.notif_alarm_post_close, displayLabel)
+                else -> "${slot.messagePrefix}: $displayLabel"
             }
             scheduleAlarm(
-                context,
-                medicationId,
-                medicationName,
-                slot.time,
-                today,
-                slot.type,
-                msg,
-                treatmentId,
-                patientId,
-                familyId,
-                logId,
-                effectiveKey
+                context = context,
+                medicationId = medicationId,
+                medicationName = medicationName,
+                triggerTimeMillis = triggerTime,
+                type = slot.type,
+                message = msg,
+                treatmentId = treatmentId,
+                patientId = patientId,
+                familyId = familyId,
+                logId = logId,
+                scheduleKey = effectiveKey,
+                date = dateStr,
+                timeHhMm = normHora,
+                occurrenceKey = occurrenceKey
             )
+            scheduledSlots += slot.type
         }
+
+        if (scheduledSlots.isNotEmpty()) {
+            registerAlarmKey(context, medicationId, effectiveKey)
+            val registry = readRegistry(context)
+            registry[occurrenceKey] = ScheduledAlarmEntry(
+                occurrenceKey = occurrenceKey,
+                treatmentId = treatmentId,
+                medicationId = medicationId,
+                scheduleKey = effectiveKey,
+                date = dateStr,
+                timeHhMm = normHora,
+                slotTypes = scheduledSlots
+            )
+            writeRegistry(context, registry)
+            return setOf(occurrenceKey)
+        }
+        return emptySet()
     }
 
     private fun registerAlarmKey(context: Context, medicationId: String, key: String) {
@@ -238,17 +505,28 @@ object NotificationHelper {
         context: Context,
         medicationId: String,
         medicationName: String,
-        time: LocalTime,
-        date: LocalDate,
+        triggerTimeMillis: Long,
         type: String,
         message: String,
         treatmentId: String = "",
         patientId: String = "paciente_principal",
         familyId: String = "",
         logId: String = "",
-        scheduleKey: String = ""
+        scheduleKey: String = "",
+        date: String = "",
+        timeHhMm: String = "",
+        occurrenceKey: String = ""
     ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val effectiveOccurrence = occurrenceKey.ifBlank {
+            MedicationNotificationPolicy.buildOccurrenceKey(
+                medicationId = medicationId,
+                treatmentId = treatmentId,
+                scheduleKey = scheduleKey,
+                date = date,
+                timeHhMm = timeHhMm
+            )
+        }
 
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             putExtra("medicationId", medicationId)
@@ -259,30 +537,18 @@ object NotificationHelper {
             putExtra("patientId", patientId)
             putExtra("familyId", familyId)
             putExtra("logId", logId)
+            putExtra("scheduleKey", scheduleKey)
+            putExtra("date", date)
+            putExtra("timeHhMm", timeHhMm)
+            putExtra("occurrenceKey", effectiveOccurrence)
+            putExtra("privateVisibility", true)
         }
 
-        val requestCode = if (scheduleKey.isNotBlank()) {
-            "${medicationId}_${scheduleKey}_${type}".hashCode()
-        } else {
-            "${medicationId}_${type}".hashCode()
-        }
+        val requestCode = MedicationNotificationPolicy.buildAlarmRequestCode(effectiveOccurrence, type)
         val pendingIntent = PendingIntent.getBroadcast(
             context, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        var triggerTime = date.atTime(time)
-            .atZone(ZoneId.systemDefault())
-            .toInstant()
-            .toEpochMilli()
-
-        if (triggerTime <= System.currentTimeMillis()) {
-            // Si la hora ya pasó hoy, programarla para mañana
-            triggerTime = date.plusDays(1).atTime(time)
-                .atZone(ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
-        }
 
         val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
@@ -292,22 +558,91 @@ object NotificationHelper {
 
         if (canScheduleExact) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
             } else {
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
             }
         } else {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
             } else {
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
             }
         }
     }
 
+    /**
+     * Cancela únicamente las alarmas asociadas a una toma específica, conservando las demás
+     * horas, fechas o tratamientos del mismo medicamento.
+     */
+    fun cancelDoseAlarms(
+        context: Context,
+        medicationId: String,
+        treatmentId: String = "",
+        date: String = "",
+        scheduleId: String = "",
+        horaProgramada: String = ""
+    ) {
+        if (medicationId.isBlank()) return
+        val registry = readRegistry(context)
+        val toRemove = registry.values.filter { entry ->
+            MedicationNotificationPolicy.matchesDoseForCancellation(
+                entry = entry,
+                medicationId = medicationId,
+                treatmentId = treatmentId,
+                date = date,
+                scheduleId = scheduleId,
+                horaProgramada = horaProgramada
+            )
+        }
+        toRemove.forEach { entry ->
+            cancelAlarmEntry(context, entry)
+            registry.remove(entry.occurrenceKey)
+        }
+        writeRegistry(context, registry)
+    }
+
+    /**
+     * Cancela todas las alarmas que ya no estén presentes en [activeOccurrenceKeys] tras
+     * una sincronización completa de recordatorios.
+     */
+    fun pruneStaleAlarms(context: Context, activeOccurrenceKeys: Set<String>) {
+        val registry = readRegistry(context)
+        val stale = registry.values.filter { it.occurrenceKey !in activeOccurrenceKeys }
+        stale.forEach { entry ->
+            cancelAlarmEntry(context, entry)
+            registry.remove(entry.occurrenceKey)
+        }
+        writeRegistry(context, registry)
+    }
+
+    /** Cancela todas las alarmas de medicamentos registradas en este dispositivo (ej. al cerrar sesión). */
+    fun cancelAllRegisteredMedicationAlarms(context: Context) {
+        val registry = readRegistry(context)
+        val medIds = registry.values.map { it.medicationId }.toMutableSet()
+        registry.values.forEach { cancelAlarmEntry(context, it) }
+        writeRegistry(context, emptyMap())
+        val prefs = context.getSharedPreferences(ALARM_KEYS_PREFS, Context.MODE_PRIVATE)
+        prefs.all.keys.filter { it.startsWith("keys_") }.forEach { k ->
+            medIds += k.removePrefix("keys_")
+        }
+        medIds.forEach { cancelLegacyAlarmsForMedication(context, it) }
+    }
+
     fun cancelAllAlarms(context: Context, medicationId: String) {
+        val registry = readRegistry(context)
+        val toRemove = registry.values.filter { it.medicationId == medicationId }
+        toRemove.forEach { entry ->
+            cancelAlarmEntry(context, entry)
+            registry.remove(entry.occurrenceKey)
+        }
+        writeRegistry(context, registry)
+        cancelLegacyAlarmsForMedication(context, medicationId)
+    }
+
+    private fun cancelLegacyAlarmsForMedication(context: Context, medicationId: String) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val types = listOf("ANTES", "HORA", "REC1", "REC2", "FINAL")
+        val types = listOf("ANTES", "HORA", "PRE_CLOSE", "POST_CLOSE", "REC1", "REC2", "REC3", "FINAL")
         val prefs = context.getSharedPreferences(ALARM_KEYS_PREFS, Context.MODE_PRIVATE)
         val storedKeys = prefs.getStringSet("keys_$medicationId", emptySet()).orEmpty()
         val allKeys = (storedKeys + "").distinct()
@@ -344,6 +679,10 @@ object NotificationHelper {
         patientId: String = "paciente_principal",
         medicationId: String = ""
     ) {
+        val prefs = MedicationNotificationPolicy.currentPreferencesSnapshot()
+        if (!MedicationNotificationPolicy.shouldShowNotificationType(prefs, "dose_taken", isFamilyEvent = false)) {
+            return
+        }
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         val lctx = AppLocaleManager.localizedContext(context)
@@ -363,13 +702,18 @@ object NotificationHelper {
             targetRoute = if (treatmentId.isNotBlank()) "treatment_home/$treatmentId" else "home",
             mensaje = message
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_TAKEN_ID)
+        val vibrationEnabled = SettingsManager.isVibrationEnabled()
+        val channelId = resolveChannelId(CHANNEL_TAKEN_ID, vibrationEnabled)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(lctx.getString(R.string.notif_taken_title))
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicLockscreenNotification(context, channelId, R.string.notif_fam_med_lockscreen_body))
             .setContentIntent(buildTapPendingIntent(context, navNotification, "taken_${medicationName}".hashCode()))
             .setAutoCancel(true)
+            .also { applyVibrationPreference(it, vibrationEnabled) }
             .build()
 
         val notificationId = "${medicationName}_taken_${System.currentTimeMillis()}".hashCode()
@@ -386,6 +730,10 @@ object NotificationHelper {
         patientId: String = "paciente_principal",
         medicationId: String = ""
     ) {
+        val prefs = MedicationNotificationPolicy.currentPreferencesSnapshot()
+        if (!MedicationNotificationPolicy.shouldShowNotificationType(prefs, "dose_missed", isFamilyEvent = false)) {
+            return
+        }
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         val lctx = AppLocaleManager.localizedContext(context)
@@ -405,13 +753,18 @@ object NotificationHelper {
             targetRoute = if (treatmentId.isNotBlank()) "treatment_home/$treatmentId" else "home",
             mensaje = message
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_NOT_TAKEN_ID)
+        val vibrationEnabled = SettingsManager.isVibrationEnabled()
+        val channelId = resolveChannelId(CHANNEL_NOT_TAKEN_ID, vibrationEnabled)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(lctx.getString(R.string.notif_not_taken_title))
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicLockscreenNotification(context, channelId, R.string.notif_fam_med_lockscreen_body))
             .setContentIntent(buildTapPendingIntent(context, navNotification, "nottaken_${medicationName}".hashCode()))
             .setAutoCancel(true)
+            .also { applyVibrationPreference(it, vibrationEnabled) }
             .build()
 
         val notificationId = "${medicationName}_nottaken_${System.currentTimeMillis()}".hashCode()
@@ -433,6 +786,10 @@ object NotificationHelper {
         medicationId: String = "",
         logId: String = ""
     ) {
+        val prefs = MedicationNotificationPolicy.currentPreferencesSnapshot()
+        if (!MedicationNotificationPolicy.shouldShowNotificationType(prefs, "dose_reversal", isFamilyEvent = false)) {
+            return
+        }
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val lctx = AppLocaleManager.localizedContext(context)
         val who = actorName.ifBlank { lctx.getString(R.string.notif_rev_actor_fallback) }
@@ -453,15 +810,19 @@ object NotificationHelper {
             targetRoute = if (treatmentId.isNotBlank()) "treatment_home/$treatmentId" else "home",
             mensaje = message
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val vibrationEnabled = SettingsManager.isVibrationEnabled()
+        val channelId = resolveChannelId(CHANNEL_ID, vibrationEnabled)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(lctx.getString(R.string.notif_rev_title))
             .setContentText("$med: $prevLabel → $newLabel")
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicLockscreenNotification(context, channelId, R.string.notif_fam_med_lockscreen_body))
             .setContentIntent(buildTapPendingIntent(context, navNotification, "reversal_${logId}_${System.currentTimeMillis()}".hashCode()))
             .setAutoCancel(true)
+            .also { applyVibrationPreference(it, vibrationEnabled, includeSoundAndLightsDefaults = true) }
             .build()
 
         val notificationId = "reversal_${logId.ifBlank { medicationId }}_${System.currentTimeMillis()}".hashCode()
@@ -475,6 +836,10 @@ object NotificationHelper {
         treatmentId: String = "",
         medicationId: String = ""
     ) {
+        val prefs = MedicationNotificationPolicy.currentPreferencesSnapshot()
+        if (!MedicationNotificationPolicy.shouldShowNotificationType(prefs, "stock", isFamilyEvent = false)) {
+            return
+        }
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         val navNotification = AppNotification(
@@ -488,18 +853,22 @@ object NotificationHelper {
             mensaje = mensaje
         )
         val lctx = AppLocaleManager.localizedContext(context)
-        val notification = NotificationCompat.Builder(context, CHANNEL_STOCK_ID)
+        val vibrationEnabled = SettingsManager.isVibrationEnabled()
+        val channelId = resolveChannelId(CHANNEL_STOCK_ID, vibrationEnabled)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(lctx.getString(R.string.notif_stock_title))
             .setContentText(mensaje)
             .setStyle(NotificationCompat.BigTextStyle().bigText(mensaje))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicLockscreenNotification(context, channelId, R.string.notif_fam_med_lockscreen_body))
             .setContentIntent(buildTapPendingIntent(context, navNotification, "stock_${System.currentTimeMillis()}".hashCode()))
             .setAutoCancel(true)
+            .also { applyVibrationPreference(it, vibrationEnabled, includeSoundAndLightsDefaults = true) }
             .build()
 
-        val notificationId = "stock_${System.currentTimeMillis()}".hashCode()
+        val notificationId = "stock_${medicationId}_${System.currentTimeMillis()}".hashCode()
         notificationManager.notify(notificationId, notification)
     }
 
@@ -510,16 +879,20 @@ object NotificationHelper {
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
-            updateOneChannelSound(context, manager, CHANNEL_ID, R.raw.notification_med, enable, audioAttributes)
-            updateOneChannelSound(context, manager, CHANNEL_TAKEN_ID, R.raw.sound_tomado, enable, audioAttributes)
-            updateOneChannelSound(context, manager, CHANNEL_NOT_TAKEN_ID, R.raw.sound_no_tomado, enable, audioAttributes)
-            updateOneChannelSound(context, manager, CHANNEL_STOCK_ID, R.raw.notification_med, enable, audioAttributes)
+            updateOneChannelSound(context, manager, CHANNEL_ID, R.raw.notification_med, enable, audioAttributes, vibrate = true)
+            updateOneChannelSound(context, manager, CHANNEL_ID_NO_VIB, R.raw.notification_med, enable, audioAttributes, vibrate = false)
+            updateOneChannelSound(context, manager, CHANNEL_TAKEN_ID, R.raw.sound_tomado, enable, audioAttributes, vibrate = true)
+            updateOneChannelSound(context, manager, CHANNEL_TAKEN_ID_NO_VIB, R.raw.sound_tomado, enable, audioAttributes, vibrate = false)
+            updateOneChannelSound(context, manager, CHANNEL_NOT_TAKEN_ID, R.raw.sound_no_tomado, enable, audioAttributes, vibrate = true)
+            updateOneChannelSound(context, manager, CHANNEL_NOT_TAKEN_ID_NO_VIB, R.raw.sound_no_tomado, enable, audioAttributes, vibrate = false)
+            updateOneChannelSound(context, manager, CHANNEL_STOCK_ID, R.raw.notification_med, enable, audioAttributes, vibrate = true)
+            updateOneChannelSound(context, manager, CHANNEL_STOCK_ID_NO_VIB, R.raw.notification_med, enable, audioAttributes, vibrate = false)
         }
     }
 
     private fun getChannelName(context: Context, channelId: String): String {
         val lctx = AppLocaleManager.localizedContext(context)
-        return when (channelId) {
+        return when (channelId.removeSuffix(NO_VIB_SUFFIX)) {
             CHANNEL_ID -> lctx.getString(R.string.notif_channel_reminders_name)
             CHANNEL_TAKEN_ID -> lctx.getString(R.string.notif_channel_taken_name)
             CHANNEL_NOT_TAKEN_ID -> lctx.getString(R.string.notif_channel_not_taken_name)
@@ -528,7 +901,7 @@ object NotificationHelper {
         }
     }
 
-    private fun getChannelImportance(channelId: String): Int = when (channelId) {
+    private fun getChannelImportance(channelId: String): Int = when (channelId.removeSuffix(NO_VIB_SUFFIX)) {
         CHANNEL_ID -> getImportanceForPopup(SettingsManager.getPopupMode())
         CHANNEL_TAKEN_ID -> NotificationManager.IMPORTANCE_HIGH
         CHANNEL_NOT_TAKEN_ID -> NotificationManager.IMPORTANCE_HIGH
@@ -542,26 +915,22 @@ object NotificationHelper {
         channelId: String,
         rawRes: Int,
         enable: Boolean,
-        audioAttributes: AudioAttributes
+        audioAttributes: AudioAttributes,
+        vibrate: Boolean
     ) {
         manager.deleteNotificationChannel(channelId)
         val lctx = AppLocaleManager.localizedContext(context)
-        if (enable) {
-            val channel = NotificationChannel(channelId, getChannelName(context, channelId), getChannelImportance(channelId)).apply {
-                description = lctx.getString(R.string.notif_generic_desc)
+        val channel = NotificationChannel(channelId, getChannelName(context, channelId), getChannelImportance(channelId)).apply {
+            description = lctx.getString(R.string.notif_generic_desc)
+            if (enable) {
                 setSound(getResourceUri(context, rawRes), audioAttributes)
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 500, 200, 500)
-            }
-            manager.createNotificationChannel(channel)
-        } else {
-            val channel = NotificationChannel(channelId, getChannelName(context, channelId), getChannelImportance(channelId)).apply {
-                description = lctx.getString(R.string.notif_generic_desc)
+            } else {
                 setSound(null, null)
-                enableVibration(true)
             }
-            manager.createNotificationChannel(channel)
+            enableVibration(vibrate)
+            vibrationPattern = if (vibrate && enable) longArrayOf(0, 500, 200, 500) else null
         }
+        manager.createNotificationChannel(channel)
     }
 
     fun resolvePlanRemindersForDate(
@@ -711,15 +1080,17 @@ object NotificationHelper {
             mensaje = message
         )
         val lctx = AppLocaleManager.localizedContext(context)
-        val built = NotificationCompat.Builder(context, CHANNEL_ID)
+        val vibrationEnabled = SettingsManager.isVibrationEnabled()
+        val channelId = resolveChannelId(CHANNEL_ID, vibrationEnabled)
+        val built = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title.ifBlank { lctx.getString(R.string.notif_chat_sched_title_fmt, familyName.ifBlank { "MedFamily" }) })
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setContentIntent(buildTapPendingIntent(context, navNotification, dedupKey.hashCode()))
             .setAutoCancel(true)
+            .also { applyVibrationPreference(it, vibrationEnabled, includeSoundAndLightsDefaults = true) }
             .build()
         notificationManager.notify(dedupKey.hashCode(), built)
     }

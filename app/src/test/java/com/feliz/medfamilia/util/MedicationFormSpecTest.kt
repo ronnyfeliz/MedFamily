@@ -365,14 +365,14 @@ class MedicationFormSpecTest {
     }
 
     @Test
-    fun `computeAlarmSlots avoids duplicate final alarm and skips out-of-window reminders`() {
+    fun `computeAlarmSlots schedules exactly four distinct window-based alerts and skips duplicates`() {
         val standard = MedicationFormSpec.computeAlarmSlots(
             java.time.LocalTime.of(8, 0),
             java.time.LocalTime.of(9, 0)
         )
-        assertEquals(listOf("ANTES", "HORA", "REC1", "REC2", "FINAL"), standard.map { it.type })
+        assertEquals(listOf("ANTES", "HORA", "PRE_CLOSE", "POST_CLOSE"), standard.map { it.type })
         assertEquals(
-            listOf("07:45", "08:00", "08:15", "08:30", "09:00"),
+            listOf("07:45", "08:00", "08:45", "09:15"),
             standard.map { MedicationFormSpec.formatHhMm(it.time) }
         )
 
@@ -380,23 +380,43 @@ class MedicationFormSpecTest {
             java.time.LocalTime.of(23, 59),
             java.time.LocalTime.of(0, 59)
         )
+        assertEquals(listOf("ANTES", "HORA", "PRE_CLOSE", "POST_CLOSE"), midnight.map { it.type })
         assertEquals(
-            listOf("23:44", "23:59", "00:14", "00:29", "00:59"),
+            listOf("23:44", "23:59", "00:44", "01:14"),
             midnight.map { MedicationFormSpec.formatHhMm(it.time) }
         )
 
-        // Cuando fin == hora, NO debe duplicarse FINAL a la misma hora que HORA
+        // Cuando fin == hora (ventana 0 min), omite PRE_CLOSE y conserva POST_CLOSE (+15 min)
         val zeroSpan = MedicationFormSpec.computeAlarmSlots(
             java.time.LocalTime.of(8, 0),
             java.time.LocalTime.of(8, 0)
         )
-        assertEquals(listOf("ANTES", "HORA", "REC1", "REC2"), zeroSpan.map { it.type })
+        assertEquals(listOf("ANTES", "HORA", "POST_CLOSE"), zeroSpan.map { it.type })
+        assertEquals(
+            listOf("07:45", "08:00", "08:15"),
+            zeroSpan.map { MedicationFormSpec.formatHhMm(it.time) }
+        )
 
-        // Ventana corta de 20 min omite REC2 (08:30 excede 08:20)
+        // Ventana corta de 20 min: PRE_CLOSE cae en 08:05 (no colisiona con HORA)
         val shortSpan = MedicationFormSpec.computeAlarmSlots(
             java.time.LocalTime.of(8, 0),
             java.time.LocalTime.of(8, 20)
         )
-        assertEquals(listOf("ANTES", "HORA", "REC1", "FINAL"), shortSpan.map { it.type })
+        assertEquals(listOf("ANTES", "HORA", "PRE_CLOSE", "POST_CLOSE"), shortSpan.map { it.type })
+        assertEquals(
+            listOf("07:45", "08:00", "08:05", "08:35"),
+            shortSpan.map { MedicationFormSpec.formatHhMm(it.time) }
+        )
+
+        // Ventana de 15 min: omite PRE_CLOSE para no duplicar HORA (08:00)
+        val exact15 = MedicationFormSpec.computeAlarmSlots(
+            java.time.LocalTime.of(8, 0),
+            java.time.LocalTime.of(8, 15)
+        )
+        assertEquals(listOf("ANTES", "HORA", "POST_CLOSE"), exact15.map { it.type })
+        assertEquals(
+            listOf("07:45", "08:00", "08:30"),
+            exact15.map { MedicationFormSpec.formatHhMm(it.time) }
+        )
     }
 }

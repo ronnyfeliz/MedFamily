@@ -34,11 +34,15 @@ object SettingsManager {
     private const val KEY_NOTIF_STOCK_ALERTS = "notif_stock_alerts"
     private const val KEY_NOTIF_FAMILY = "notif_family"
     private const val KEY_NOTIF_INFO = "notif_info"
+    private const val KEY_NOTIF_MINUTES_BEFORE = "notif_minutes_before"
 
     // Frecuencia de recordatorios informativos y preferencias adicionales
     private const val KEY_REMINDER_FREQUENCY = "reminder_frequency"
     private const val KEY_VIBRATION_ENABLED = "vibration_enabled"
     private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+    private const val KEY_QUIET_HOURS_START = "quiet_hours_start"
+    private const val KEY_QUIET_HOURS_END = "quiet_hours_end"
+    private const val KEY_DOSE_FOLLOWUP_MODE = "dose_followup_mode"
     private const val KEY_WEEKEND_NOTIF_ENABLED = "weekend_notif_enabled"
     private const val KEY_PENDING_FAMILY_INVITE = "pending_family_invite"
     private const val KEY_TREATMENTS_VIEW_MODE = "treatments_view_mode"
@@ -294,15 +298,57 @@ object SettingsManager {
     fun isNotifInfoEnabled(): Boolean = prefs.getBoolean(KEY_NOTIF_INFO, true)
     fun setNotifInfoEnabled(enabled: Boolean) = prefs.edit().putBoolean(KEY_NOTIF_INFO, enabled).apply()
 
+    // Reutiliza NotificationConfig.minutosAntes (15 min predeterminado si no existe preferencia previa).
+    fun getNotifMinutesBefore(): Int {
+        val defaultMinutes = com.feliz.medfamilia.data.model.NotificationConfig().minutosAntes
+        if (!::prefs.isInitialized) return defaultMinutes
+        return prefs.getInt(KEY_NOTIF_MINUTES_BEFORE, defaultMinutes).coerceIn(0, 1440)
+    }
+
+    fun setNotifMinutesBefore(minutes: Int) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putInt(KEY_NOTIF_MINUTES_BEFORE, minutes.coerceIn(0, 1440)).apply()
+    }
+
+    fun getNotificationConfig(medicationId: String = ""): com.feliz.medfamilia.data.model.NotificationConfig {
+        return com.feliz.medfamilia.data.model.NotificationConfig(
+            medicationId = medicationId,
+            minutosAntes = getNotifMinutesBefore(),
+            repetirCadaMin = 0,
+            maxRepeticiones = 0
+        )
+    }
+
     // --- Frecuencia de recordatorios informativos y preferencias adicionales ---
     fun getReminderFrequency(): String = prefs.getString(KEY_REMINDER_FREQUENCY, "weekly") ?: "weekly"
     fun setReminderFrequency(freq: String) = prefs.edit().putString(KEY_REMINDER_FREQUENCY, freq).apply()
 
-    fun isVibrationEnabled(): Boolean = prefs.getBoolean(KEY_VIBRATION_ENABLED, true)
-    fun setVibrationEnabled(enabled: Boolean) = prefs.edit().putBoolean(KEY_VIBRATION_ENABLED, enabled).apply()
+    fun isVibrationEnabled(): Boolean =
+        if (::prefs.isInitialized) prefs.getBoolean(KEY_VIBRATION_ENABLED, true) else true
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putBoolean(KEY_VIBRATION_ENABLED, enabled).apply()
+    }
 
     fun isQuietHoursEnabled(): Boolean = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false)
     fun setQuietHoursEnabled(enabled: Boolean) = prefs.edit().putBoolean(KEY_QUIET_HOURS_ENABLED, enabled).apply()
+
+    fun getQuietHoursStart(): String =
+        if (::prefs.isInitialized) prefs.getString(KEY_QUIET_HOURS_START, "22:00") ?: "22:00" else "22:00"
+
+    fun setQuietHoursStart(hhMm: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_QUIET_HOURS_START, MedicationNotificationPolicy.normalizeHhMm(hhMm)).apply()
+    }
+
+    fun getQuietHoursEnd(): String =
+        if (::prefs.isInitialized) prefs.getString(KEY_QUIET_HOURS_END, "07:00") ?: "07:00" else "07:00"
+
+    fun setQuietHoursEnd(hhMm: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_QUIET_HOURS_END, MedicationNotificationPolicy.normalizeHhMm(hhMm)).apply()
+    }
 
     fun isWeekendNotifEnabled(): Boolean = prefs.getBoolean(KEY_WEEKEND_NOTIF_ENABLED, true)
     fun setWeekendNotifEnabled(enabled: Boolean) = prefs.edit().putBoolean(KEY_WEEKEND_NOTIF_ENABLED, enabled).apply()

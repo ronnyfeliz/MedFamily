@@ -470,31 +470,104 @@ object MedicationFormSpec {
     data class PlannedAlarmSlot(
         val type: String,
         val time: LocalTime,
-        val messagePrefix: String
+        val messagePrefix: String,
+        val offsetMinutes: Long = 0L
     )
 
+    private fun formatLeadPrefix(minutesBefore: Int): String = when {
+        minutesBefore == 1440 -> "En 1 día"
+        minutesBefore >= 60 && minutesBefore % 60 == 0 -> {
+            val h = minutesBefore / 60
+            if (h == 1) "En 1 hora" else "En $h horas"
+        }
+        else -> "En $minutesBefore minutos"
+    }
+
     /**
-     * Calcula los disparadores de recordatorio para un horario evitando alarmas duplicadas
-     * cuando fin == hora y omitiendo REC1/REC2 si exceden una ventana corta personalizada.
+     * Calcula hasta 4 disparadores exactos por dosis preservando `offsetMinutes` para
+     * soportar cruces de medianoche (ej. 00:05 - 15 min o 23:45 -> 00:30):
+     * 1. `ANTES`: `minutesBefore` min antes de la hora programada (15 min por defecto).
+     * 2. `HORA`: a la hora exacta de la dosis.
+     * 3. `PRE_CLOSE`: 15 min antes de cerrar la ventana (solo si la ventana > 15 min).
+     * 4. `POST_CLOSE`: 15 min después de cerrar la ventana si sigue sin registrar.
+     *
+     * Nunca programa dos avisos en el mismo minuto (`usedOffsets`).
      */
-    fun computeAlarmSlots(hora: LocalTime, fin: LocalTime): List<PlannedAlarmSlot> {
+    fun computeAlarmSlots(
+        hora: LocalTime,
+        fin: LocalTime,
+        minutesBefore: Int = 15
+    ): List<PlannedAlarmSlot> {
         val startSec = hora.toSecondOfDay()
         val endSec = fin.toSecondOfDay()
         val spanMinutes = ((endSec - startSec) / 60).let { if (it < 0) it + 1440 else it }
-        val slots = mutableListOf(
-            PlannedAlarmSlot("ANTES", hora.minusMinutes(15), "En 15 minutos"),
-            PlannedAlarmSlot("HORA", hora, "Hora de tomar")
-        )
-        if (spanMinutes == 0 || spanMinutes > 15) {
-            slots += PlannedAlarmSlot("REC1", hora.plusMinutes(15), "Recordatorio")
+        val lead = minutesBefore.coerceIn(0, 1440)
+        val slots = mutableListOf<PlannedAlarmSlot>()
+        val usedOffsets = mutableSetOf<Long>()
+
+        if (lead > 0) {
+            val offset = -lead.toLong()
+            if (usedOffsets.add(offset)) {
+                slots += PlannedAlarmSlot(
+                    type = "ANTES",
+                    time = hora.minusMinutes(lead.toLong()),
+                    messagePrefix = formatLeadPrefix(lead),
+                    offsetMinutes = offset
+                )
+            }
         }
-        if (spanMinutes == 0 || spanMinutes > 30) {
-            slots += PlannedAlarmSlot("REC2", hora.plusMinutes(30), "Recordatorio")
+        if (usedOffsets.add(0L)) {
+            slots += PlannedAlarmSlot("HORA", hora, "Hora de tomar", 0L)
         }
-        if (spanMinutes > 0) {
-            slots += PlannedAlarmSlot("FINAL", fin, "Última oportunidad")
+        if (spanMinutes > 15) {
+            val preCloseOffset = (spanMinutes - 15).toLong()
+            if (usedOffsets.add(preCloseOffset)) {
+                slots += PlannedAlarmSlot(
+                    type = "PRE_CLOSE",
+                    time = fin.minusMinutes(15),
+                    messagePrefix = "15 min antes del cierre",
+                    offsetMinutes = preCloseOffset
+                )
+            }
+        }
+        val postCloseOffset = (spanMinutes + 15).toLong()
+        if (usedOffsets.add(postCloseOffset)) {
+            slots += PlannedAlarmSlot(
+                type = "POST_CLOSE",
+                time = fin.plusMinutes(15),
+                messagePrefix = "Sin registrar",
+                offsetMinutes = postCloseOffset
+            )
         }
         return slots
+    }
+
+    fun computeSlotTriggerDateTime(
+        targetDate: java.time.LocalDate,
+        hora: LocalTime,
+        offsetMinutes: Long
+    ): java.time.LocalDateTime = java.time.LocalDateTime.of(targetDate, hora).plusMinutes(offsetMinutes)
+
+    fun formatAlarmDisplayLabel(
+        medicationName: String,
+        doseLabel: String = "",
+        treatmentName: String = ""
+    ): String {
+        val med = medicationName.trim()
+        val dose = doseLabel.trim()
+        val treat = treatmentName.trim()
+        return buildString {
+            append(med)
+            if (dose.isNotBlank()) append(" ($dose)")
+            if (treat.isNotBlank()) append(" · $treat")
+        }
+    }
+
+    fun formatDoseQuantityLabel(quantity: Double, unit: String): String {
+        if (quantity <= 0.0) return ""
+        val qtyStr = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else quantity.toString()
+        val cleanUnit = unit.trim()
+        return if (cleanUnit.isNotBlank()) "$qtyStr $cleanUnit" else qtyStr
     }
 
     fun formatHhMm(time: LocalTime): String =

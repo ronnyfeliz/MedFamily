@@ -349,12 +349,14 @@ class ScheduledReportWorker(
                 tapIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val publicVersion = NotificationCompat.Builder(context, NotificationHelper.CHANNEL_ID)
+            val vibrationEnabled = SettingsManager.isVibrationEnabled()
+            val channelId = NotificationHelper.resolveChannelId(NotificationHelper.CHANNEL_ID, vibrationEnabled)
+            val publicVersion = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("MedFamily")
                 .setContentText(AppLocaleManager.localizedContext(context).getString(R.string.vm_rep_os_ready_public))
                 .build()
-            val built = NotificationCompat.Builder(context, NotificationHelper.CHANNEL_ID)
+            val built = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -364,6 +366,7 @@ class ScheduledReportWorker(
                 .setPublicVersion(publicVersion)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
+                .also { NotificationHelper.applyVibrationPreference(it, vibrationEnabled) }
                 .build()
             manager.notify(("sched_${schedule.scheduleId}_${System.currentTimeMillis()}").hashCode(), built)
         }

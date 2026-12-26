@@ -45,7 +45,9 @@ import com.feliz.medfamilia.data.repository.FirebaseRepository
 import com.feliz.medfamilia.util.ChatBadgeStore
 import com.feliz.medfamilia.util.ChatMessageNotifier
 import com.feliz.medfamilia.util.FamilyGovernancePolicy
+import com.feliz.medfamilia.util.FamilyMedicationNotifier
 import com.feliz.medfamilia.util.NotificationDestination
+import com.feliz.medfamilia.util.NotificationHelper
 import com.feliz.medfamilia.util.NotificationHistory
 import com.feliz.medfamilia.util.NotificationNavigation
 import com.feliz.medfamilia.ui.components.DrawerContent
@@ -216,6 +218,9 @@ fun MedFamilyApp(
                     if (auth.currentUser?.isEmailVerified == true) {
                         PresenceManager.onAppForeground()
                         ChatMessageNotifier.startMonitor(context)
+                        FamilyMedicationNotifier.startMonitor(context, forceRefreshFamilies = true)
+                        com.feliz.medfamilia.util.ReminderRescheduleWorker.syncPeriodicSchedule(context)
+                        com.feliz.medfamilia.util.PeriodicReminderWorker.syncSchedule(context)
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -383,6 +388,10 @@ fun MedFamilyApp(
                         coroutineScope.launch {
                             PresenceManager.disconnectBeforeSignOut()
                             ChatMessageNotifier.stopAndClear(context)
+                            FamilyMedicationNotifier.stopAndClear(context)
+                            NotificationHelper.cancelAllRegisteredMedicationAlarms(context)
+                            com.feliz.medfamilia.util.PeriodicReminderWorker.cancel(context)
+                            com.feliz.medfamilia.util.ReminderRescheduleWorker.cancelPeriodic(context)
                             NotificationHistory.clearAll()
                             ChatBadgeStore.clear()
                             auth.signOut()
@@ -539,6 +548,10 @@ fun MedFamilyApp(
                         onLogout = {
                             Log.d("MainActivity", "User logged out")
                             ChatMessageNotifier.stopAndClear(context)
+                            FamilyMedicationNotifier.stopAndClear(context)
+                            NotificationHelper.cancelAllRegisteredMedicationAlarms(context)
+                            com.feliz.medfamilia.util.PeriodicReminderWorker.cancel(context)
+                            com.feliz.medfamilia.util.ReminderRescheduleWorker.cancelPeriodic(context)
                             NotificationHistory.clearAll()
                             ChatBadgeStore.clear()
                             auth.signOut()
