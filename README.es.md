@@ -21,7 +21,7 @@
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](docs/ARCHITECTURE.md)
 [![Idiomas](https://img.shields.io/badge/Idiomas-5%20(ES%20%7C%20EN%20%7C%20FR%20%7C%20IT%20%7C%20PT)-008FE8?style=for-the-badge)](#caracter%C3%ADsticas-principales-y-capturas)
 [![Pruebas](https://img.shields.io/badge/Tests%20JVM-498%2F498%20Aprobados-10B981?style=for-the-badge)](docs/DEVELOPMENT.md)
-[![Licencia](https://img.shields.io/badge/Licencia-Todos%20los%20derechos%20reservados-405570?style=for-the-badge)](#copyright-y-propiedad-intelectual)
+[![Licencia](https://img.shields.io/badge/Licencia-Todos%20los%20derechos%20reservados-405570?style=for-the-badge)](LICENSE)
 
 <p>
   <a href="https://medfamily-app.netlify.app/"><strong>🌐 Sitio web oficial</strong></a> &nbsp;·&nbsp;
@@ -272,15 +272,15 @@ Las huellas SHA-256 completas de 64 caracteres están en [docs/INSTALLATION.md](
 
 ### Opción B — Enlaces externos acortados (suministrados)
 
-> **Aviso importante de verificación de enlaces (comprobado el 26/12/2026):** Los enlaces `shrinkme.click` se conservan **exactamente como fueron suministrados**. Al comprobar sus cabeceras HTTP de forma no invasiva:
-> - **`https://shrinkme.click/MedFamilyARM64`** (suministrado para **ARM64-v8a**) devolvió **`HTTP 404 Not Found`**.
-> - **`https://shrinkme.click/MedFamilyAppARM64`** (suministrado para **ARMEABI-v7a**) devolvió `HTTP 200` (intersticial de ShrinkMe), **pero su identificador dice `ARM64` en lugar de `ARMv7`/`armeabi-v7a`**. Parece un intercambio o discrepancia de URL; conviene revisar el destino real.
+> **Aviso importante de verificación de enlaces (actualizado el 26/12/2026):** Se reemplazó el enlace roto (`HTTP 404`: `MedFamilyARM64`) por el enlace verificado `HTTP 200` **`https://shrinkme.click/MedFamilyAppARM64`** en la fila de **ARM64-v8a**:
+> - **`https://shrinkme.click/MedFamilyAppARM64`** (asignado a **ARM64-v8a**) devolvió **`HTTP 200`** (intersticial de ShrinkMe).
+> - **ARMEABI-v7a** queda actualmente **sin enlace corto dedicado** (pendiente) — utilice la **descarga directa de GitHub Release** anterior.
 > - Debido al intersticial publicitario de `shrinkme.click`, **no se pudo verificar automáticamente el archivo final** tras los enlaces `HTTP 200` (no se eludieron bloqueos ni puertas anti-bot). Para descargas verificadas por SHA-256, use los **enlaces directos de GitHub Release** anteriores.
 
-| Arquitectura | Archivo | Enlace suministrado | Estado verificado |
+| Arquitectura | Archivo | Enlace externo | Estado verificado |
 | --- | --- | --- | --- |
-| **ARM64-v8a** | `MedFamilyApp-v1.0.1-arm64-v8a.apk` | https://shrinkme.click/MedFamilyARM64 | ⚠️ `HTTP 404 Not Found` |
-| **ARMEABI-v7a** | `MedFamilyApp-v1.0.1-armeabi-v7a.apk` | https://shrinkme.click/MedFamilyAppARM64 | ⚠️ `HTTP 200` — el slug dice `ARM64` (discrepancia) |
+| **ARM64-v8a** | `MedFamilyApp-v1.0.1-arm64-v8a.apk` | https://shrinkme.click/MedFamilyAppARM64 | ℹ️ `HTTP 200` (intersticial; destino no verificado) |
+| **ARMEABI-v7a** | `MedFamilyApp-v1.0.1-armeabi-v7a.apk` | *Pendiente de enlace corto válido — use GitHub Release* | ⚠️ Sin enlace corto dedicado |
 | **Universal** | `MedFamilyApp-v1.0.1-universal.apk` | https://shrinkme.click/MedFamilyAppUniversal | ℹ️ `HTTP 200` (intersticial; destino no verificado) |
 | **x86** | `MedFamilyApp-v1.0.1-x86.apk` | https://shrinkme.click/MedFamilyAppX86 | ℹ️ `HTTP 200` (intersticial; destino no verificado) |
 | **x86_64** | `MedFamilyApp-v1.0.1-x86_64.apk` | https://shrinkme.click/MedFamilyAppX8664 | ℹ️ `HTTP 200` (intersticial; destino no verificado) |
@@ -300,7 +300,7 @@ Guía detallada de detección de arquitectura y solución de problemas: [docs/IN
 
 - **Sitio web oficial – MedFamilyApp:** https://medfamily-app.netlify.app/
 - **Releases oficiales en GitHub:** https://github.com/ronnyfeliz/MedFamily/releases
-- **Sitio web oficial de Innovatech:** https://innovatech1801.netlify.app/
+- **Sitio web oficial de Innovatech:** [INNOVATECH — Soluciones Tecnológicas en Baní, RD](https://innovatech1801.netlify.app/)
 - **Centro Legal de Innovatech:** https://innovatech1801.netlify.app/legal/
 - **Documentación del repositorio:** [Arquitectura](docs/ARCHITECTURE.md) · [Desarrollo](docs/DEVELOPMENT.md) · [Instalación](docs/INSTALLATION.md) · [Privacidad](docs/PRIVACY.md)
 
@@ -318,7 +318,7 @@ MedFamilyApp es un proyecto de software desarrollado bajo la iniciativa **Innova
 
 - **Nombre comercial:** INNOVATECH (Baní, Peravia, República Dominicana)
 - **Autor y mantenedor:** Ronny Feliz
-- **Sitio web oficial:** https://innovatech1801.netlify.app/
+- **Sitio web oficial:** [INNOVATECH — Soluciones Tecnológicas en Baní, RD](https://innovatech1801.netlify.app/)
 - **Correo de contacto:** `innovatech.1801@gmail.com`
 
 <sub>Nota: según el Centro Legal integrado en la aplicación (`InnovatechLegalContent.kt`), INNOVATECH opera de forma informal como persona física bajo este nombre comercial (sin RNC ni registro mercantil constituido).</sub>
@@ -331,7 +331,7 @@ MedFamilyApp es un proyecto de software desarrollado bajo la iniciativa **Innova
 
 (`© 2026 INNOVATECH. Baní, Peravia, República Dominicana`)
 
-- **Estado propietario:** Este repositorio **no** incluye actualmente una licencia de código abierto (`LICENSE`). **No** asuma permisos MIT, Apache ni GPL. La redistribución, modificación, ingeniería inversa o uso comercial requieren autorización previa de INNOVATECH, salvo lo dispuesto por la legislación aplicable.
+- **Licencia propietaria:** Consulte **[LICENSE](LICENSE)** (*Software propietario — Todos los derechos reservados*). Este proyecto **no** es de código abierto (`MIT`, `Apache`, `GPL`, etc. **no** aplican). La redistribución, modificación o uso comercial requieren autorización previa y por escrito de INNOVATECH, salvo lo dispuesto por la legislación aplicable.
 - **Aviso oficial de propiedad intelectual:** https://innovatech1801.netlify.app/legal/propiedad-intelectual
 - **Bibliotecas de terceros:** MedFamilyApp utiliza componentes y SDKs bajo sus respectivas licencias, incluidos Kotlin, AndroidX, Jetpack Compose, Material 3, Coroutines, Firebase Android SDK, Coil, Media3 ExoPlayer, AndroidX Emoji2 y `zxcvbn`.
 
@@ -346,7 +346,7 @@ Consulte la documentación legal oficial de INNOVATECH antes de utilizar MedFami
 - **Términos y condiciones generales:** https://innovatech1801.netlify.app/legal/terminos
 - **Aviso legal:** https://innovatech1801.netlify.app/legal/aviso-legal
 
-Dado que la política corporativa cubre de forma general los servicios de INNOVATECH e indica que **aún no se ha publicado un aviso complementario específico por aplicación**, hemos incluido un resumen técnico verificado del tratamiento real de datos, permisos y servicios externos de MedFamilyApp en **[docs/PRIVACY.md](docs/PRIVACY.md)**.
+Dado que la política corporativa vigente cubre de forma general los servicios de INNOVATECH e indica que aún no se ha publicado un aviso complementario específico por aplicación en `innovatech1801.netlify.app`, **[docs/PRIVACY.md](docs/PRIVACY.md)** incluye tanto el resumen técnico verificado como un **borrador de Aviso de Privacidad Complementario de MedFamilyApp v1.0.1**, listo para revisión y publicación formal antes de una futura subida a Google Play.
 
 ---
 
@@ -368,7 +368,7 @@ Dado que la política corporativa cubre de forma general los servicios de INNOVA
 - **Soporte dentro de la app:** **Ajustes → Comentarios / Soporte** (envío seguro mediante Google Apps Script → Telegram).
 - **Correo:** `innovatech.1801@gmail.com`
 - **Web oficial del producto:** https://medfamily-app.netlify.app/
-- **Web de Innovatech:** https://innovatech1801.netlify.app/
+- **Web de Innovatech:** [INNOVATECH — Soluciones Tecnológicas en Baní, RD](https://innovatech1801.netlify.app/)
 
 ---
 

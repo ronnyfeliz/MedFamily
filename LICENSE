@@ -1,0 +1,96 @@
+MedFamilyApp — Proprietary Software License / Licencia de Software Propietario
+Copyright © 2026 INNOVATECH. All rights reserved. / Todos los derechos reservados.
+
+Owner / Titular: INNOVATECH (Baní, Peravia, República Dominicana)
+Author / Autor: Ronny Feliz
+Website / Sitio web: https://innovatech1801.netlify.app/
+Contact / Contacto: innovatech.1801@gmail.com
+Official IP Notice: https://innovatech1801.netlify.app/legal/propiedad-intelectual
+General Terms: https://innovatech1801.netlify.app/legal/terminos
+
+================================================================================
+ENGLISH
+================================================================================
+
+This repository contains proprietary software ("MedFamilyApp", Android package
+`com.feliz.medfamilia`) owned by INNOVATECH. This project is NOT open source
+and is NOT licensed under MIT, Apache, GPL, BSD, or any similar open-source
+license.
+
+1. Restrictions
+   Except where explicitly permitted by applicable law or with prior written
+   authorization from INNOVATECH, you may NOT:
+   - Copy, redistribute, sublicense, rent, or sell this source code, official
+     branding assets, artwork, or compiled binaries;
+   - Publish modified or derivative versions of MedFamilyApp under the same
+     or confusingly similar name, package ID, or branding;
+   - Remove, alter, or obscure copyright, attribution, or legal notices;
+   - Use MedFamilyApp, its name, or its logos for commercial purposes.
+
+2. Permitted Viewing & Official Personal Use
+   - You may view the source code in this public repository for inspection and
+     educational reference.
+   - End users may download and install official, unmodified APK binaries
+     released by INNOVATECH for lawful personal and family organizational use,
+     subject to the General Terms and Conditions published at
+     https://innovatech1801.netlify.app/legal/terminos.
+
+3. Third-Party Software
+   Third-party libraries, SDKs, icons, and fonts referenced by this project
+   (including Kotlin, AndroidX, Jetpack Compose, Material 3, Coroutines,
+   Firebase Android SDK, Google Play Services Auth, Coil, Media3, Emoji2, and
+   zxcvbn) remain the property of their respective owners and are governed by
+   their own applicable licenses.
+
+4. No Warranty / Medical Disclaimer
+   MedFamilyApp is provided "AS IS", without warranties of any kind, express or
+   implied. It is an organizational support tool only and does NOT provide
+   medical advice, diagnosis, prescription, or clinical certification.
+
+5. Note on Commercial Status
+   As documented in the official INNOVATECH Legal Center, INNOVATECH operates
+   informally as a natural person under this commercial name (Baní, Peravia,
+   Dominican Republic).
+
+================================================================================
+ESPAÑOL
+================================================================================
+
+Este repositorio contiene software propietario («MedFamilyApp», paquete Android
+`com.feliz.medfamilia`) titularidad de INNOVATECH. Este proyecto NO es de código
+abierto ni se distribuye bajo licencias MIT, Apache, GPL, BSD o similares.
+
+1. Restricciones
+   Salvo lo permitido expresamente por la legislación aplicable o mediante
+   autorización previa y por escrito de INNOVATECH, NO se permite:
+   - Copiar, redistribuir, sublicenciar, alquilar ni vender el código fuente,
+     recursos oficiales de marca, ilustraciones o binarios compilados;
+   - Publicar versiones modificadas o derivadas de MedFamilyApp con el mismo
+     nombre, identificador de paquete o marca (o similares que induzcan a error);
+   - Eliminar, alterar u ocultar avisos de copyright, atribución o avisos legales;
+   - Utilizar MedFamilyApp, su nombre o sus logotipos con fines comerciales.
+
+2. Consulta permitida y uso personal oficial
+   - El código fuente público puede consultarse con fines de inspección y
+     referencia educativa.
+   - Los usuarios finales pueden descargar e instalar los binarios APK oficiales
+     sin modificar publicados por INNOVATECH para uso personal y familiar lícito,
+     sujeto a los Términos y condiciones generales publicados en
+     https://innovatech1801.netlify.app/legal/terminos.
+
+3. Software de terceros
+   Las bibliotecas, SDKs, iconos y tipografías de terceros utilizados por el
+   proyecto (incluidos Kotlin, AndroidX, Jetpack Compose, Material 3,
+   Coroutines, Firebase Android SDK, Google Play Services Auth, Coil, Media3,
+   Emoji2 y zxcvbn) pertenecen a sus respectivos titulares y se rigen por sus
+   propias licencias aplicables.
+
+4. Exclusión de garantías y aviso médico
+   MedFamilyApp se ofrece «TAL CUAL», sin garantías de ningún tipo, expresas o
+   implícitas. Es únicamente una herramienta de apoyo organizativo y NO ofrece
+   consejo médico, diagnóstico, prescripción ni certificación clínica.
+
+5. Nota sobre condición comercial
+   Conforme al Centro Legal oficial de INNOVATECH, INNOVATECH opera de forma
+   informal como persona física bajo dicho nombre comercial (Baní, Peravia,
+   República Dominicana).
