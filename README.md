@@ -272,18 +272,18 @@ Full 64-character SHA-256 checksums and verification commands are listed in [doc
 
 ### Option B — External Shortened Distribution Links (Supplied)
 
-> **Important Link Verification Notice (updated 2026-12-26):** The external `shrinkme.click` links below are preserved as supplied (with the broken `HTTP 404` URL `MedFamilyARM64` replaced by the verified `HTTP 200` link **`https://shrinkme.click/MedFamilyAppARM64`**):
-> - **`https://shrinkme.click/MedFamilyAppARM64`** (now assigned to **ARM64-v8a**) returned **`HTTP 200`** (ShrinkMe interstitial).
-> - **ARMEABI-v7a** currently has **no dedicated verified `shrinkme.click` URL** (pending from owner) — use the **verified direct GitHub Release APK** above.
-> - Because `shrinkme.click` serves an interstitial/ad gate, **final destination files behind the HTTP 200 short links could not be verified automatically** (no anti-bot/gate bypass was attempted). Use the **GitHub Release links above** for guaranteed, SHA-256-verified APKs.
+> **Important Link Verification Notice (updated 2026-12-26):** The external `shrinkme.click` links below are preserved as supplied (with the broken `HTTP 404` URL `MedFamilyARM64` replaced by **`https://shrinkme.click/MedFamilyAppARM64`**):
+> - The 4 listed `MedFamilyApp*` links return **`HTTP 200`** with a legitimate **ShrinkMe.io human verification / CAPTCHA interstitial** (no `404` errors or circular redirects).
+> - **ARMEABI-v7a** currently has **no dedicated valid `shrinkme.click` URL** (`MedFamilyAppARMEABI` returned `HTTP 404`) — use the **verified direct GitHub Release APK** above.
+> - Because `shrinkme.click` serves a human verification gate, **final destination files behind the short links could not be verified automatically** (no anti-bot/CAPTCHA bypass was attempted). Use the **GitHub Release links above** for direct, SHA-256-verified APKs.
 
 | Architecture | Filename | External Link | Verification Status |
 | --- | --- | --- | --- |
-| **ARM64-v8a** | `MedFamilyApp-v1.0.1-arm64-v8a.apk` | https://shrinkme.click/MedFamilyAppARM64 | ℹ️ `HTTP 200` (interstitial; destination unverified) |
-| **ARMEABI-v7a** | `MedFamilyApp-v1.0.1-armeabi-v7a.apk` | *Pending valid short link — use GitHub Release above* | ⚠️ No dedicated short link provided |
-| **Universal** | `MedFamilyApp-v1.0.1-universal.apk` | https://shrinkme.click/MedFamilyAppUniversal | ℹ️ `HTTP 200` (interstitial; destination unverified) |
-| **x86** | `MedFamilyApp-v1.0.1-x86.apk` | https://shrinkme.click/MedFamilyAppX86 | ℹ️ `HTTP 200` (interstitial; destination unverified) |
-| **x86_64** | `MedFamilyApp-v1.0.1-x86_64.apk` | https://shrinkme.click/MedFamilyAppX8664 | ℹ️ `HTTP 200` (interstitial; destination unverified) |
+| **ARM64-v8a** | `MedFamilyApp-v1.0.1-arm64-v8a.apk` | https://shrinkme.click/MedFamilyAppARM64 | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
+| **ARMEABI-v7a** | `MedFamilyApp-v1.0.1-armeabi-v7a.apk` | *Pending valid short link — use GitHub Release above* | ⚠️ No dedicated valid short link |
+| **Universal** | `MedFamilyApp-v1.0.1-universal.apk` | https://shrinkme.click/MedFamilyAppUniversal | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
+| **x86** | `MedFamilyApp-v1.0.1-x86.apk` | https://shrinkme.click/MedFamilyAppX86 | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
+| **x86_64** | `MedFamilyApp-v1.0.1-x86_64.apk` | https://shrinkme.click/MedFamilyAppX8664 | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
 
 ### Quick Installation Steps
 
