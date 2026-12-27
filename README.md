@@ -273,12 +273,13 @@ Full 64-character SHA-256 checksums and verification commands are listed in [doc
 ### Option B — External Shortened Distribution Links (Supplied)
 
 > **Important Link Verification Notice (updated 2026-12-26):** The external `shrinkme.click` links below are listed as supplied:
-> - All 4 listed `MedFamilyApp*` links return **`HTTP 200`** with a legitimate **ShrinkMe.io human verification / CAPTCHA interstitial** (no `404` errors or circular redirects).
-> - Because `shrinkme.click` serves a human verification gate, **final destination files behind the short links could not be verified automatically** (no anti-bot/CAPTCHA bypass was attempted). Use the **GitHub Release links above** for direct, SHA-256-verified APKs (including `ARMEABI-v7a`).
+> - All 5 listed `MedFamilyApp*` links return **`HTTP 200`** with a legitimate **ShrinkMe.io human verification / CAPTCHA interstitial** (no `404` errors or circular redirects).
+> - Because `shrinkme.click` serves a human verification gate, **final destination files behind the short links could not be verified automatically** (no anti-bot/CAPTCHA bypass was attempted). Use the **GitHub Release links above** for direct, SHA-256-verified APKs.
 
 | Architecture | Filename | External Link | Verification Status |
 | --- | --- | --- | --- |
 | **ARM64-v8a** | `MedFamilyApp-v1.0.1-arm64-v8a.apk` | https://shrinkme.click/MedFamilyAppARM64 | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
+| **ARMEABI-v7a** | `MedFamilyApp-v1.0.1-armeabi-v7a.apk` | https://shrinkme.click/MedFamilyApparmeabiv7a | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
 | **Universal** | `MedFamilyApp-v1.0.1-universal.apk` | https://shrinkme.click/MedFamilyAppUniversal | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
 | **x86** | `MedFamilyApp-v1.0.1-x86.apk` | https://shrinkme.click/MedFamilyAppX86 | ✅ Live · Human verification (`HTTP 200`, destination unverified) |
 | **x86_64** | `MedFamilyApp-v1.0.1-x86_64.apk` | https://shrinkme.click/MedFamilyAppX8664 | ✅ Live · Human verification (`HTTP 200`, destination unverified) |

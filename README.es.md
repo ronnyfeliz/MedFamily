@@ -273,12 +273,13 @@ Las huellas SHA-256 completas de 64 caracteres están en [docs/INSTALLATION.md](
 ### Opción B — Enlaces externos acortados (suministrados)
 
 > **Aviso importante de verificación de enlaces (actualizado el 26/12/2026):** Los enlaces externos de `shrinkme.click` mostrados abajo corresponden a los suministrados:
-> - Los 4 enlaces `MedFamilyApp*` devuelven **`HTTP 200`** con el intersticial legítimo de **verificación humana / CAPTCHA de ShrinkMe.io** (sin errores `404` ni redirecciones circulares).
-> - Debido al control de verificación humana de `shrinkme.click`, **no se pudo verificar automáticamente el archivo final** tras los enlaces cortos (no se eludieron bloqueos ni puertas anti-bot). Para descargas directas verificadas por SHA-256 (incluido `ARMEABI-v7a`), use los **enlaces de GitHub Release** anteriores.
+> - Los 5 enlaces `MedFamilyApp*` devuelven **`HTTP 200`** con el intersticial legítimo de **verificación humana / CAPTCHA de ShrinkMe.io** (sin errores `404` ni redirecciones circulares).
+> - Debido al control de verificación humana de `shrinkme.click`, **no se pudo verificar automáticamente el archivo final** tras los enlaces cortos (no se eludieron bloqueos ni puertas anti-bot). Para descargas directas verificadas por SHA-256, use los **enlaces de GitHub Release** anteriores.
 
 | Arquitectura | Archivo | Enlace externo | Estado verificado |
 | --- | --- | --- | --- |
 | **ARM64-v8a** | `MedFamilyApp-v1.0.1-arm64-v8a.apk` | https://shrinkme.click/MedFamilyAppARM64 | ✅ Operativo · Verificación humana (`HTTP 200`, destino no verificado) |
+| **ARMEABI-v7a** | `MedFamilyApp-v1.0.1-armeabi-v7a.apk` | https://shrinkme.click/MedFamilyApparmeabiv7a | ✅ Operativo · Verificación humana (`HTTP 200`, destino no verificado) |
 | **Universal** | `MedFamilyApp-v1.0.1-universal.apk` | https://shrinkme.click/MedFamilyAppUniversal | ✅ Operativo · Verificación humana (`HTTP 200`, destino no verificado) |
 | **x86** | `MedFamilyApp-v1.0.1-x86.apk` | https://shrinkme.click/MedFamilyAppX86 | ✅ Operativo · Verificación humana (`HTTP 200`, destino no verificado) |
 | **x86_64** | `MedFamilyApp-v1.0.1-x86_64.apk` | https://shrinkme.click/MedFamilyAppX8664 | ✅ Operativo · Verificación humana (`HTTP 200`, destino no verificado) |
